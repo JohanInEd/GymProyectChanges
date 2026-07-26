@@ -268,7 +268,7 @@ public sealed class AuthController : ControllerBase
             var link = $"{FrontendBaseUrl()}/?reset={rawToken}";
             await _emailSender.SendAsync(
                 user.Email,
-                "Restablece tu contrasena - GymAssist",
+                "Restablece tu contrasena - Gym Assist",
                 $"Recibimos una solicitud para restablecer tu contrasena. Abre este enlace (expira en 1 hora): <a href=\"{link}\">{link}</a>. Si no fuiste tu, ignora este correo.",
                 cancellationToken);
         }
@@ -355,8 +355,8 @@ public sealed class AuthController : ControllerBase
         var link = $"{FrontendBaseUrl()}/?verify={rawToken}";
         await _emailSender.SendAsync(
             email,
-            "Verifica tu correo - GymAssist",
-            $"Bienvenido a GymAssist. Confirma tu correo para activar tu cuenta: <a href=\"{link}\">{link}</a>",
+            "Verifica tu correo - Gym Assist",
+            $"Bienvenido a Gym Assist. Confirma tu correo para activar tu cuenta: <a href=\"{link}\">{link}</a>",
             cancellationToken);
     }
 

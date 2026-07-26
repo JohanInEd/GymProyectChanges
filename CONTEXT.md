@@ -38,14 +38,13 @@ The development server was also validated with an HTTP 200 response on June 11, 
 
 Deployment:
 
-- `frontend/Dockerfile` (added July 13, 2026): multi-stage build, `node:20-alpine` runs `npm ci` + `npm run build`, then `nginx:1.27-alpine` serves the static `dist/` output. Build context = `./frontend` (same convention as `backend/Dockerfile` and `./backend`).
-- `frontend/nginx.conf`: SPA fallback (`try_files $uri $uri/ /index.html`) plus gzip for text assets. Listens on port 80.
+- 🔴 **`frontend/Dockerfile` and `frontend/nginx.conf` were DELETED on July 24, 2026.** The web tier is now one image built from the **repo root** that serves the landing page at `/` and this dashboard at `/app/` — see "Landing page, /app/ split and legal pages" below. **Coolify's "Front-end Server" Base Directory must change from `/frontend` to `/`** or the next deploy fails. They were deleted rather than left behind on purpose: with `base: "/app/"` now set in `frontend/vite.config.js`, the old Dockerfile would have built a *silently broken* image (assets emitted at `/app/assets/` but served from the root) — a failed build is a much better outcome than a white screen in production.
 - `frontend/.dockerignore` excludes `node_modules`, `dist`, `.git`, env files.
 - `VITE_API_BASE_URL` **is required at build time** (Vite bakes `import.meta.env.VITE_*` in at `npm run build`, not at runtime). Since July 16, 2026 the whole app depends on it, not just the invite-code check — without it a real gym cannot load any data. Locally it comes from `frontend/.env.local`; in Coolify it must be set and marked **Available at Buildtime**.
-- There is still no router — the app switches views via in-memory tab state, not URL routes. That is why the emailed password-reset / verification links use query params (`/?reset=...`), which the frontend does not read yet.
-- Verified locally (no Docker available in this dev environment): `npm ci` and `npm run build` both succeed and produce root-relative asset paths (`/assets/...`) in `dist/index.html`, matching the Nginx `root` config.
-- In Coolify this is deployed as its own application ("Front-end Server", Dockerfile build pack, Base Directory `/frontend`, Ports Exposes `80`), separate from the backend app, per the "keep it separate" decision.
-- Deployed and verified live at `https://gymassist.online` (the apex domain; moved here from the backend app on July 13, 2026 so the user-facing dashboard owns the clean domain).
+- There is still no router — the app switches views via in-memory tab state, not URL routes. That is why the emailed password-reset / verification links use query params (`/?reset=...`), which the frontend does not read yet. Since July 24, 2026 those links are built from `Frontend:BaseUrl = https://gymassist.online/app`, so they resolve to `/app/?reset=...`.
+- Verified locally (no Docker available in this dev environment): `npm ci` and `npm run build` both succeed. Since July 24, 2026 `dist/index.html` points at **`/app/assets/...`** (not `/assets/...`), because `vite.config.js` sets `base: "/app/"`.
+- In Coolify this is deployed as its own application ("Front-end Server", Dockerfile build pack, Ports Exposes `80`), separate from the backend app, per the "keep it separate" decision. **Base Directory is `/frontend` and must become `/`** — see the deleted-Dockerfile note above.
+- Deployed and verified live at `https://gymassist.online` (the apex domain; moved here from the backend app on July 13, 2026). Since July 24, 2026 the apex serves the **landing page**; the dashboard moved to `https://gymassist.online/app/`.
 - Requires a `VITE_API_BASE_URL` environment variable in Coolify marked **Available at Buildtime** (Vite bakes `import.meta.env.VITE_*` values in at `npm run build` time, not runtime), set to the backend app's URL. Without it, `inviteCodeApi.js` calls fail gracefully (relative-path fetch, shows a network-error message) rather than crashing.
 
 Main files:
@@ -111,6 +110,8 @@ Current UI features:
 - **Session survives refresh** (July 16, 2026): `session.js` stores `{token, user}` in `localStorage`; on load `App.jsx` restores it, re-validates the token against `GET /api/auth/me` before trusting it, and shows a brief "Restaurando sesion..." screen meanwhile. A 401 from the API while a session token is held clears the session and logs out cleanly (July 20, 2026: a 401 during login, with no token, is treated as bad credentials instead — see "Login screen: demo picker removed and failed-login message fixed"). Demo sessions are deliberately **not** persisted (no token).
 - API failures surface in a dismissible red banner (`apiError` state + `reportApiError`), so writes rejected by the backend never fail silently.
 - Local demo authentication screen with active/inactive user validation.
+- The login password field has a show/hide toggle (added July 26, 2026), matching the one the gym
+  registration form already had.
 - Role-based navigation and action permissions:
   - Owner: full access, including user management.
   - Administrator: finance, analytics, clients, check-in, memberships, progress, classes, operations, and gym setup.
@@ -207,10 +208,11 @@ Current UI features:
 - Gym setup tab includes:
   - Gym name
   - City
-  - Admin user name
-  - Admin email
+  - Owner name ("Nombre propietario") and owner email ("Correo propietario") — renamed July 26, 2026
   - Admin phone
-  - Admin role
+  - The owner's role, shown as a badge next to their name in the summary card. It was an editable
+    dropdown until July 26, 2026, when it was removed for never having been persistable — see
+    "Configuracion: owner labels, and the Rol field is gone"
   - Plan registration form, reused for both creating and editing plans
   - Registered plans table with edit and delete actions (minimalist icon buttons) and a custom confirmation modal for delete
   - A class registration form ("Registrar clase" / "Editar clase") below the plans table with class name, trainer, duration, capacity, and room
@@ -407,7 +409,7 @@ PostgreSQL structure added:
 
 ## Automated tests (added July 18, 2026)
 
-Location: `backend/tests/GymSaaS.IntegrationTests/` — 59 xUnit integration tests. See that folder's
+Location: `backend/tests/GymSaaS.IntegrationTests/` — 62 xUnit integration tests. See that folder's
 `README.md` for the full picture; the essentials:
 
 - They boot the **real** application via `WebApplicationFactory<Program>` (real JWT bearer auth, the
@@ -423,11 +425,13 @@ Location: `backend/tests/GymSaaS.IntegrationTests/` — 59 xUnit integration tes
   header ignored), the EF model itself by reflection (every `ITenantScoped` entity has a filter that
   really uses `TenantId`; no new `IgnoreQueryFilters()`), anonymous-endpoint allow-list,
   registration/invite-code rules (including that the country is required and stored),
-  subscription enforcement, the duplicate-SKU rules, the charge taken at client registration, and
-  per-account login lockout (independent of the caller's IP).
+  subscription enforcement, the duplicate-SKU rules, the charge taken at client registration,
+  per-account login lockout (independent of the caller's IP), and the date a renewal is anchored on
+  when the payment is registered late.
 - Test files: `TenantIsolationTests`, `AuthenticationBoundaryTests`, `TenantFilterConfigurationTests`,
   `RegistrationTests`, `AnonymousEndpointTests`, `SubscriptionEnforcementTests`, `InventorySkuTests`,
-  `MemberRegistrationPaymentTests`, `AttendanceAutoCloseTests`, `AccountLockoutTests`.
+  `MemberRegistrationPaymentTests`, `AttendanceAutoCloseTests`, `AccountLockoutTests`,
+  `PaymentRenewalDateTests`.
 - **Verified to actually fail**: removing the `HasQueryFilter` from `Member` turns 8 tests red,
   naming the entity and the operations that became possible. Worth repeating after any change to the
   isolation mechanism — a suite that has never failed proves nothing.
@@ -801,6 +805,225 @@ attempt comes from a different IP** (proven via the test factory's random-per-re
 counter. **Verified to actually fail:** flipping `AccountLockout:Enabled` to `false` turns the lockout
 test red. All 59 integration tests pass against the local Postgres.
 
+## Landing page, /app/ split and legal pages (July 24, 2026)
+
+The marketing landing page from the separate `D:\LandingPageGym-main` workspace was brought into this
+repo as `landing/`. `gymassist.online` now serves the landing at the root and the dashboard at
+`/app/`.
+
+**Why two builds and not one app.** The two projects do not share a stack: the landing is
+**Tailwind 4 / React 19 / Vite 8** (CSS-first `@theme`, `@tailwindcss/vite`, framer-motion,
+lucide-react) and the dashboard is **Tailwind 3 / React 18 / Vite 6** (PostCSS, `tailwind.config.js`,
+`darkMode: "class"`). Two Tailwind majors cannot share one build, and porting either one risks
+breaking a working UI — the dashboard alone is ~20 components of v3 markup. So they stay as two
+independent `npm` projects, built separately and combined only at the Nginx layer. Neither codebase
+had to be restyled.
+
+- **`Dockerfile` (repo root, new)** — three stages: `node:22-alpine` builds `landing/` (Vite 8 needs a
+  newer Node than the dashboard's Vite 6), `node:20-alpine` builds `frontend/` (unchanged, proven),
+  then `nginx:1.27-alpine` copies `landing/dist` to the web root and `frontend/dist` to `html/app`.
+  `VITE_API_BASE_URL` is still a build arg on the dashboard stage only.
+- **`nginx.conf` (repo root, new)** — one server, two SPA fallbacks. `/app/` gets its own
+  `try_files ... /app/index.html` so a refresh inside the dashboard never lands on the landing.
+  `location = /app` 301s to `/app/`. Cache rules are preserved from the old config and extended to
+  both apps via the regex location `~ ^/(app/)?assets/` (regex locations beat prefix locations in
+  Nginx, so it also covers `/app/assets/`), with both `index.html` shells `no-cache`.
+- **`frontend/vite.config.js`** — `base: "/app/"`. This is what makes the dashboard's built asset URLs
+  `/app/assets/...`. Verified in the build output. Nothing in the dashboard navigates by absolute
+  path, so nothing else needed changing (checked).
+- **`backend/.../appsettings*.json`** — `Frontend:BaseUrl` gained the `/app` suffix so emailed
+  reset/verify links keep working. `AuthController` builds `{BaseUrl}/?reset=...` after trimming a
+  trailing slash, so the result is `https://gymassist.online/app/?reset=TOKEN`.
+
+**Legal pages.** `landing/public/privacidad.html` and `terminos.html`, plus the shared
+`landing/public/_legal.css`. Plain static HTML on purpose — no router in either app, and a legal
+document has no reason to be a React component. Nginx's `try_files $uri $uri.html` serves them at the
+clean URLs **`/privacidad`** and **`/terminos`**.
+
+They reference their stylesheet and favicon by **relative** path (`_legal.css`, not `/_legal.css`).
+This matters: with a leading slash, double-clicking the file in Explorer loads
+`file:///D:/_legal.css`, which does not exist, and the page renders as raw unstyled HTML — which is
+exactly how it was first reported as "not working". Relative paths resolve correctly in all four
+cases (`/privacidad`, `/privacidad.html`, the built `dist/`, and `file://`), because the pages and
+the stylesheet always sit in the same directory. The cross-page links (`/`, `/terminos`, `/app/`)
+stay absolute — they are site routes and must keep the clean URLs in production — so they are still
+the one thing that cannot work from `file://`. A small inline script shows a banner explaining that,
+but only when `location.protocol === "file:"`; served, it is inert and takes no space. They are styled to match the landing but load **no
+external font and make zero third-party requests** (verified: `performance.getEntriesByType`
+returned an empty list of non-localhost resources) — a privacy policy that phones home to a CDN
+undercuts its own contents.
+
+Both documents are **honest drafts, not publishable text**: 14 `[POR COMPLETAR]` markers for the
+legal identity, retention periods, sub-processors and jurisdiction, and two amber "verify before
+publishing" boxes on the Conservación and Seguridad sections — because the system does **not** yet
+have scheduled deletion, production backups, or a working email sender, and a policy must not promise
+those. The data inventory in them was read off the actual EF entities and is accurate.
+
+The central legal point they encode: **for gym staff we are the controller, for gym members we are
+the processor** — the member never signed up with us. That means a DPA annexed to each gym's
+contract, which does not exist yet. Member body measurements, body fat and trainer notes are
+health-related data (special category under GDPR, *dato sensible* under Ley 1581/2012), and nothing in
+`ClientForm.jsx` captures the member's consent; the gym has to.
+
+**Navigation.** The landing's three "Admin" buttons were dead `<button>`s; they are now
+`<a href="/app/">`. The footer gained a bottom bar with **Privacidad** and **Términos**. On the
+dashboard login screen, the "Al continuar, aceptas..." line (added the same day) links to the same
+two pages, `target="_blank"` so the login form is not lost.
+
+The return trip is a **"‹ Volver al inicio"** link (`<a href="/">`) in `AuthScreen.jsx`, placed in
+the shared shell **outside** the three-way mode switch, so it renders identically on login, on the
+invite-code gate and on the registration form. It replaced the old `lg:hidden` GymFlow wordmark
+block, which is now the left half of the same flex row (still mobile-only, since the green panel
+already carries the brand on `lg`). The login eyebrow lost its `mt-8 ... lg:mt-0` hack — that margin
+only existed to clear the old wordmark, and the new row's `mb-6` now spaces all three modes
+consistently.
+
+⚠️ **In dev, "Volver al inicio" only works if you entered through the landing on 5174.** The link is
+`/`, so from the dashboard's own dev server it resolves to `localhost:5173/`, which is not the
+landing (that server has `base: "/app/"`). This is a dev-only artifact of running two servers; in
+production one Nginx owns both paths on one origin, so `/` is always the landing.
+
+**Dev ergonomics.** `landing` runs on **5174** (`strictPort`), since 5173 is the dashboard and that
+port is baked into `.env.local`, CORS and `appsettings.Development.json`. Two small config additions
+make dev match production: the landing proxies `/app` to `localhost:5173`, and the dashboard proxies
+`/privacidad|/terminos|/_legal.css` to `localhost:5174`.
+
+🔴 **Both dev servers must be running, or "Admin" looks broken.** Clicking Admin on the landing with
+nothing listening on 5173 gives `GET /app/ -> 502 Bad Gateway` (`http proxy error: /app/`,
+`ECONNREFUSED` in the landing's terminal) and the browser appears to do nothing. This was reported
+as an Admin-button bug on July 24, 2026 and was not one — the link was fine, the dashboard server had
+stopped. **This failure mode does not exist in production**, where a single Nginx serves both from
+one image and there is no second process to be down. When Admin seems dead in dev, check
+`localhost:5173/app/` directly before touching the markup. The landing also has a **12-line dev-only
+Vite plugin** (`htmlExtensionFallback`) that reproduces Nginx's `$uri.html` probe — without it
+`/privacidad` falls through to the SPA in dev and the footer links appear broken, which invites
+someone to "fix" them to `/privacidad.html` and break production instead. `.claude/launch.json` has a
+`landing` entry.
+
+**Verified** with both dev servers running: landing renders with no console errors; `/privacidad` and
+`/terminos` resolve at the clean URLs with correct styling, 3 tables, and every table-of-contents
+anchor resolving; `/app/` serves the dashboard, which mounts and shows the login screen with assets
+under `/app/`; the Admin links and legal links carry the right hrefs. `npm run build` passes for both
+apps (landing 349 kB / 110 kB gzip, dashboard 406 kB / 107 kB gzip).
+
+🔴 **NOT verified: the Docker image and the Nginx routing.** There is no Docker in this dev
+environment, so the repo-root `Dockerfile` has never been built and `nginx.conf` has never been
+parsed. The dev-server proxies reproduce the *routing* but not the *Nginx config itself*. On the first
+deploy, check in this order: (1) the build succeeds at all — Base Directory must be `/`; (2)
+`gymassist.online` shows the landing; (3) `gymassist.online/app/` shows the login screen and its
+assets return 200, not 404; (4) a hard refresh on `/app/` stays on the dashboard; (5) `/privacidad`
+resolves without the `.html`.
+
+**Known cosmetic debt introduced with the landing** (all pre-existing in that project, none blocking):
+
+- The **contact form is fake**: `Contact.jsx` `handleSubmit` only sets local state and shows
+  "¡Mensaje enviado! Te contactaremos muy pronto." The message is discarded. This is a live promise
+  the product does not keep and should be wired to a real endpoint or removed.
+- Placeholder contact details: `hola@gymflow.app` and `+52 (55) 1234 5678` (a Mexico City number).
+  The address kept its old spelling through the July 26 rename **on purpose** — renaming it would
+  have invented an address that does not exist, which is worse than an obviously fake one.
+- The landing's `index.html` loads **Plus Jakarta Sans from Google Fonts**, so the root page sends
+  visitor IPs to Google. Until July 24 the site made no third-party requests at all. It is disclosed
+  in the privacy policy; self-hosting the font would remove both the disclosure and the dependency.
+- ~~**Brand split: the UI says "GymFlow" everywhere, the domain and the login notice say
+  "Gymassist".**~~ — **settled July 26, 2026**: everything user-facing now says **Gym Assist**. See
+  "Rebrand to Gym Assist" below.
+- The landing's plan tiers (Básico / Pro / Premium, with per-tier user and plan caps) do **not** match
+  the backend's `SubscriptionPlan` values (`trial` / `starter` / `professional`), and none of those
+  caps are enforced anywhere in the code.
+
+## A payment renews from the day it was received (July 26, 2026)
+
+`FinanceController.RegisterPayment` renews an expired membership as a side effect of taking the
+money. It stored whatever `PaidAt` it was given but always renewed from **`today`**, so registering
+a payment received two weeks earlier handed out two extra weeks of membership — free days nobody
+charged for, produced by the ordinary act of catching up on paperwork.
+
+The new period is now anchored on the payment date:
+
+```csharp
+var paidOn = DateOnly.FromDateTime(paidAt.UtcDateTime);
+var renewalStart = paidOn > subscription.EndDate ? paidOn : subscription.EndDate;
+```
+
+- **Never earlier than the old end date.** A payment made *before* the membership lapsed (received on
+  time, registered late) stacks on top of the period already paid for. Anchoring on the payment date
+  alone would have swallowed those days.
+- **The default path is unchanged.** With no `PaidAt` the endpoint still uses `DateTimeOffset.UtcNow`,
+  so a payment entered the day it is received renews from today exactly as before.
+- **The condition that triggers a renewal did not change** — still "suspended, or the end date is in
+  the past". Only the day the new period starts from changed.
+- A wildly backdated payment can now leave the new end date *still* in the past. That is correct —
+  they paid for a period that has already elapsed — and `MembershipStatusService` derives "Vencida"
+  from the end date, so such a member is shown as expired regardless of the stored
+  `SubscriptionStatus`.
+
+**Worth knowing about the UI:** today's renewal flow (`handleRenewMembership` in `App.jsx`) calls
+`registerPayment` and then immediately `updateMembership` with dates the frontend computed, which
+overwrites whatever the endpoint decided. This fix therefore bites when that second call does **not**
+happen — another client, or the update failing after the payment already succeeded. Which is exactly
+the case where a silent extension would go unnoticed.
+
+Covered by `PaymentRenewalDateTests` (3 cases). **Verified to actually fail:** restoring the `today`
+anchor turns 2 of them red — the late-registered payment runs 14 days long, the paid-before-expiry
+case swallows 10 already-paid days — while the same-day test stays green, which is what proves the
+ordinary path was not touched. All 62 integration tests pass against the local Postgres.
+
+Files: `backend/src/API/Controllers/FinanceController.cs`,
+`backend/tests/GymSaaS.IntegrationTests/PaymentRenewalDateTests.cs`.
+
+## Rebrand to Gym Assist (July 26, 2026)
+
+The product is called **Gym Assist**. The UI said "GymFlow", the login notice said "Gymassist" and
+the backend emails said "GymAssist" — 33 occurrences across 15 files, all now "Gym Assist": both
+dashboard wordmarks and the login copy, the landing's header / hero / features / plans / footer /
+contact, page titles and meta descriptions, both legal pages, and the password-reset and
+email-verification subjects and body.
+
+The rename was deliberately **case-sensitive**, which is what made it safe to do in bulk. Four
+lowercase `gymflow` strings were left untouched:
+
+- `gymflow-session` (`session.js`) and `gymflow-registered-gyms` (`App.jsx`) — **localStorage keys**.
+  Renaming them logs every user out and orphans locally registered gyms, for no visible gain. They
+  are invisible to users; leave them alone.
+- `gymflow-landing` — the landing's npm package name, internal only.
+- `hola@gymflow.app` — a placeholder address (see the landing's cosmetic debt above).
+
+The backend email templates now say Gym Assist, but no provider is wired yet, so they still only
+reach the log.
+
+## Configuracion: owner labels, and the Rol field is gone (July 26, 2026)
+
+In "Datos del gimnasio", "Nombre del usuario" / "Correo del usuario" became **"Nombre propietario"**
+and **"Correo propietario"**, and the **Rol dropdown was removed entirely**.
+
+That dropdown was already fake. `adapters.js` hard-codes `adminRole: "Propietario"` when mapping
+`GET /api/gym`, and the gym-profile DTO has no role field at all — so choosing "Administrador" or
+"Recepcion" updated local state, looked saved, and reverted on the next refetch. The role now renders
+as a small badge beside the owner's name in the gym summary card on the right, which is what it
+actually is: a fixed fact about the owner, not a setting.
+
+`profileForm.adminRole` is still held in state and still sent on save, because the demo (no backend)
+path reads it back for that badge. Only the input is gone.
+
+Files: `frontend/src/components/GymSetup.jsx`.
+
+## Login screen: show/hide password (July 26, 2026)
+
+The login password field got the same eye / eye-off toggle the registration form already had, with
+the same icons and the same `Mostrar contrasena` / `Ocultar contrasena` labels, so both screens
+behave identically. The button is `type="button"`, so it never submits the form.
+
+Its spacing differs from the registration form on purpose: the `mt-1.5` sits on the wrapper `div`
+rather than on the input, so the relative box matches the field exactly and
+`top-1/2 -translate-y-1/2` centres the button with no correction. `GymRegistrationForm` keeps that
+margin on the input itself, which is why it needs its `mt-[3px]` nudge.
+
+The "Contrasena temporal" field in `AccessManagement.jsx` was deliberately left alone — it is
+declared `type="text"` because an admin has to read it out to the new user.
+
+Files: `frontend/src/components/AuthScreen.jsx`.
+
 ## Local development environment (set up July 16, 2026)
 
 PostgreSQL 16.6 was installed locally on this machine using the **official portable binaries** (zip from `get.enterprisedb.com`, no installer, no admin rights):
@@ -835,9 +1058,23 @@ Run the whole stack locally:
 # backend (http://localhost:5080) — needs Postgres running first
 dotnet run --project backend/src/API/GymSaaS.Api.csproj
 
-# frontend (http://localhost:5173) — frontend/.env.local points it at the backend
+# dashboard (http://localhost:5173/app/) — frontend/.env.local points it at the backend
 cd frontend && npm run dev
+
+# landing (http://localhost:5174) — enter here for the production-like flow
+cd landing && npm run dev
 ```
+
+`.claude/launch.json` has an entry for each of the three, so they can also be started by name.
+
+🔴 **`Cors:AllowedOrigins` must list both dev ports.** The dashboard is reachable at
+`localhost:5173/app/` *and*, through the landing's proxy, at `localhost:5174/app/` — and the browser
+sends the origin it was loaded from. With only `5173` allowed, entering through the landing made
+every API call fail the preflight, and the app reported it as **"No se pudo conectar con el
+servidor."** — which reads as a dead backend even though the backend is fine and the log says
+`Request origin http://localhost:5174 does not have permission to access the resource`. Both ports
+are allowed in `appsettings.Development.json` since July 26, 2026. Production is unaffected: one
+Nginx serves both paths from a single origin, so this cannot happen there.
 
 `launchSettings.json` sets `ASPNETCORE_ENVIRONMENT=Development`, which is what makes user-secrets load. Without it `dotnet run` starts in Production and fails with "Connection string 'DefaultConnection' is required."
 
@@ -893,7 +1130,7 @@ The machine also has a SQL Server Express database `GymApp` (`JOHAN\SQLEXPRESS`)
 Found July 18, 2026 while simulating a real gym (12 clients, 27 payments, attendance, classes, inventory, operations) and then exercising every create/edit/delete path:
 
 - ~~**"Cartera por cobrar" can never be populated.**~~ — **partly fixed July 19, 2026**: registering a client can now create a `Pending` payment (see "The client registration now charges"). What is still missing is recording a debt *after* enrolment: `FinanceController.RegisterPayment` still hard-codes `Status = PaymentStatus.Paid`, so an unpaid **renewal** has no way to be registered. Needs a flag on that endpoint.
-- **A backdated payment grants extra days.** `RegisterPayment` accepts and stores `PaidAt`, but renews from `today`: a payment dated 20 days ago for a membership that ended 28/06 pushed the new end date to 17/08 (today + 30) instead of 28/07 (payment date + 30). A receptionist catching up on paperwork silently extends memberships.
+- ~~**A backdated payment grants extra days.**~~ — **fixed July 26, 2026**, see "A payment renews from the day it was received" below.
 - ~~Registering a product with an existing SKU silently overwrote that product~~ — **fixed the same day**, see below.
 - The 6-month chart's "users" line counts members by `CreatedAt`, so imported or newly seeded members all land in the current month and history reads as zero. Correct for a gym that grows over time; misleading if data is ever migrated in.
 
@@ -961,6 +1198,19 @@ Current branch for ongoing feature work:
     `components/MemberDetail.jsx`, `App.jsx`.
   - **Client registration charge fixed to the plan price + optional discount**: `components/ClientForm.jsx`.
   - This CONTEXT.md update (three new "July 20, 2026" sections above, plus inline corrections).
+- Uncommitted as of July 26, 2026 — the landing/`/app/` split from July 24 (see that section) is
+  **still uncommitted too**, plus this day's work:
+  - **A payment renews from the day it was received**: `API/Controllers/FinanceController.cs` and the
+    new `tests/GymSaaS.IntegrationTests/PaymentRenewalDateTests.cs`. The only backend behaviour
+    change of the day; no migration, no schema change.
+  - **Rebrand to Gym Assist**: 15 files across `frontend/src`, `landing/` (including both legal
+    pages) and `API/Controllers/AuthController.cs` (email subjects/body).
+  - **Configuracion**: owner labels + the Rol dropdown removed. `components/GymSetup.jsx`.
+  - **Login screen**: show/hide password. `components/AuthScreen.jsx`.
+  - **Dev CORS**: `localhost:5174` added to `Cors:AllowedOrigins` in
+    `API/appsettings.Development.json`, so entering through the landing works.
+  - This CONTEXT.md update (four new "July 26, 2026" sections, the dev-run block, and the inline
+    corrections marking the brand split and the backdated-payment bug as fixed).
 - What `09e0503` contains, for reference — all from July 18, 2026:
   - **Tests + CI**: `backend/tests/GymSaaS.IntegrationTests/` (42 tests), `.github/workflows/ci.yml`,
     and `public partial class Program;` at the end of `Program.cs` so the test host can boot it.
@@ -1074,7 +1324,7 @@ In the next chat, first run:
 git status --short
 ```
 
-There is an uncommitted change set from July 19, 2026 (the charge taken at client registration, and the automatic close of forgotten check-outs) plus four frontend UI changes from July 20, 2026 (demo picker removed + login message fix, read-only membership dates in the profile, read-only "Valor a pagar" with an optional discount, and this CONTEXT.md update) — see Git Status Notes. The user asked to be the one who decides when to commit, so ask first.
+Nothing has been committed since `1ccaadf`. The working tree holds the July 19 change set (the charge taken at client registration, and the automatic close of forgotten check-outs), four frontend UI changes from July 20, the landing / `/app/` split from July 24, and the July 26 work (payment renewal date + its tests, the Gym Assist rebrand, the Configuracion and login-screen changes, and the dev CORS fix) — see Git Status Notes for the file-level breakdown. The user asked to be the one who decides when to commit, so ask first. **Note pushing to `main` deploys straight to production and runs migrations**, so a commit here is not a private checkpoint.
 
 ## Next steps, in priority order
 

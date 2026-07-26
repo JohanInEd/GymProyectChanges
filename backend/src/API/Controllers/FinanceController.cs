@@ -225,8 +225,16 @@ public sealed class FinanceController : ControllerBase
         {
             if (subscription.EndDate < today)
             {
-                subscription.StartDate = today;
-                subscription.EndDate = today.AddDays(durationDays);
+                // The new period runs from the day the money came in, not from the day it was
+                // typed in. Renewing from "today" meant a receptionist catching up on last
+                // week's paperwork silently handed out a week of extra membership. When the
+                // payment predates the old end date, the new period is stacked on top of it
+                // instead, so days already paid for are never overwritten.
+                var paidOn = DateOnly.FromDateTime(paidAt.UtcDateTime);
+                var renewalStart = paidOn > subscription.EndDate ? paidOn : subscription.EndDate;
+
+                subscription.StartDate = renewalStart;
+                subscription.EndDate = renewalStart.AddDays(durationDays);
             }
 
             subscription.Status = SubscriptionStatus.Active;

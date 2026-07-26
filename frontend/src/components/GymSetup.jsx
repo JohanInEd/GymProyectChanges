@@ -266,7 +266,7 @@ export default function GymSetup({
               />
             </Field>
 
-            <Field label="Nombre del usuario">
+            <Field label="Nombre propietario">
               <input
                 className={inputClass}
                 value={profileForm.adminName}
@@ -276,7 +276,7 @@ export default function GymSetup({
               />
             </Field>
 
-            <Field label="Correo del usuario">
+            <Field label="Correo propietario">
               <input
                 className={inputClass}
                 type="email"
@@ -296,17 +296,6 @@ export default function GymSetup({
               />
             </Field>
 
-            <Field label="Rol">
-              <select
-                className={inputClass}
-                value={profileForm.adminRole}
-                onChange={(event) => updateProfileField("adminRole", event.target.value)}
-              >
-                <option>Propietario</option>
-                <option>Administrador</option>
-                <option>Recepcion</option>
-              </select>
-            </Field>
           </div>
         </form>
 
@@ -640,9 +629,15 @@ export default function GymSetup({
           <h2 className="text-base font-semibold text-gray-950 dark:text-white">{gymProfile.gymName}</h2>
           <div className="mt-3 space-y-2 text-sm text-gray-600 dark:text-gray-300">
             <p>{gymProfile.city || "Ciudad pendiente"}</p>
-            <p>{gymProfile.adminName}</p>
+            {/* El rol acompana al nombre como etiqueta: es un dato fijo del dueno,
+                no algo que se edite, por eso ya no tiene campo en el formulario. */}
+            <p className="flex flex-wrap items-center gap-2">
+              {gymProfile.adminName}
+              <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-semibold text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-300">
+                {gymProfile.adminRole}
+              </span>
+            </p>
             <p>{gymProfile.adminEmail}</p>
-            <p>{gymProfile.adminRole}</p>
           </div>
         </div>
       </aside>

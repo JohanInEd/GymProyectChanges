@@ -2131,7 +2131,7 @@ export default function App() {
               </svg>
             </div>
             <div className="min-w-0">
-              <p className="truncate text-base font-bold tracking-tight text-slate-950 dark:text-white">GymFlow</p>
+              <p className="truncate text-base font-bold tracking-tight text-slate-950 dark:text-white">Gym Assist</p>
               <p className="truncate text-xs text-slate-500 dark:text-slate-400">Management suite</p>
             </div>
           </div>
@@ -2223,7 +2223,7 @@ export default function App() {
                   </svg>
                 </div>
                 <div>
-                  <p className="text-sm font-bold text-slate-950 dark:text-white">GymFlow</p>
+                  <p className="text-sm font-bold text-slate-950 dark:text-white">Gym Assist</p>
                   <p className="text-xs text-slate-500 dark:text-slate-400">{gymProfile.gymName}</p>
                 </div>
               </div>
