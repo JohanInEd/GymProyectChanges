@@ -1,7 +1,12 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { COUNTRY_OPTIONS, getCitiesForCountry } from "../locations.js";
+import { optimizeLogo } from "../mediaCompression.js";
 import { STRENGTH_STYLES, evaluatePassword } from "../passwordStrength.js";
+import GymLogo from "./GymLogo.jsx";
 import SearchableSelect from "./SearchableSelect.jsx";
+
+const LOGO_MAX_BYTES = 512 * 1024;
+const LOGO_ACCEPTED_TYPES = ["image/jpeg", "image/png", "image/webp"];
 
 const inputClass =
   "mt-1.5 h-11 w-full rounded-xl border border-slate-200 bg-white px-3.5 text-sm text-slate-950 outline-none transition focus:border-emerald-500 focus:ring-4 focus:ring-emerald-500/10 dark:border-slate-700 dark:bg-slate-950 dark:text-white";
@@ -43,9 +48,45 @@ function CheckIcon({ ok }) {
 
 export default function GymRegistrationForm({ onRegister, onShowLogin }) {
   const [form, setForm] = useState(initialForm);
+  const [logoFile, setLogoFile] = useState(null);
+  const [logoPreviewUrl, setLogoPreviewUrl] = useState("");
   const [error, setError] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
+  const logoInputRef = useRef(null);
+
+  useEffect(() => {
+    if (!logoFile) {
+      setLogoPreviewUrl("");
+      return undefined;
+    }
+
+    const url = URL.createObjectURL(logoFile);
+    setLogoPreviewUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [logoFile]);
+
+  async function handleLogoSelect(event) {
+    const rawFile = event.target.files?.[0];
+    event.target.value = "";
+    if (!rawFile) {
+      return;
+    }
+
+    if (!LOGO_ACCEPTED_TYPES.includes(rawFile.type)) {
+      setError("El logo debe ser JPG, PNG o WebP.");
+      return;
+    }
+
+    const optimized = await optimizeLogo(rawFile, { maxBytes: LOGO_MAX_BYTES });
+    if (optimized.size > LOGO_MAX_BYTES) {
+      setError("El logo supera 512 KB incluso optimizado. Prueba con otra imagen.");
+      return;
+    }
+
+    setError("");
+    setLogoFile(optimized);
+  }
 
   const cityOptions = useMemo(() => getCitiesForCountry(form.country), [form.country]);
   const strength = useMemo(() => evaluatePassword(form.password), [form.password]);
@@ -88,7 +129,7 @@ export default function GymRegistrationForm({ onRegister, onShowLogin }) {
     }
 
     setIsSubmitting(true);
-    const result = await onRegister(form);
+    const result = await onRegister({ ...form, logoFile });
     setIsSubmitting(false);
 
     if (!result.ok) {
@@ -118,6 +159,46 @@ export default function GymRegistrationForm({ onRegister, onShowLogin }) {
                 required
               />
             </Field>
+          </div>
+
+          <div className="sm:col-span-2 flex flex-col gap-3 rounded-xl border border-dashed border-slate-200 bg-slate-50/80 p-3.5 dark:border-slate-700 dark:bg-slate-950/60 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-center gap-3">
+              <GymLogo
+                src={logoPreviewUrl}
+                name={form.gymName || "Gym"}
+                className="h-12 w-12 rounded-xl"
+                textClassName="text-sm font-black"
+              />
+              <div>
+                <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">Logo del gimnasio (opcional)</p>
+                <p className="text-xs text-slate-400">PNG, JPG o WebP · max. 512 KB. Puedes cambiarlo despues.</p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <input
+                ref={logoInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                className="hidden"
+                onChange={handleLogoSelect}
+              />
+              <button
+                type="button"
+                onClick={() => logoInputRef.current?.click()}
+                className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+              >
+                {logoFile ? "Cambiar" : "Subir logo"}
+              </button>
+              {logoFile ? (
+                <button
+                  type="button"
+                  onClick={() => setLogoFile(null)}
+                  className="h-9 rounded-lg px-2.5 text-xs font-semibold text-rose-600 transition hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/30"
+                >
+                  Quitar
+                </button>
+              ) : null}
+            </div>
           </div>
 
           <Field label="Pais">

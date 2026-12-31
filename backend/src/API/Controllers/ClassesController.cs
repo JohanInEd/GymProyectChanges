@@ -1,3 +1,4 @@
+using System.Security.Claims;
 using GymSaaS.Application.Abstractions;
 using GymSaaS.Application.DTOs.Classes;
 using GymSaaS.Domain.Entities;
@@ -16,15 +17,30 @@ public sealed class ClassesController : ControllerBase
 {
     private const string Confirmed = "confirmed";
     private const string Cancelled = "cancelled";
+    private const string NotYourMember = "Solo puedes reservar cupos para tus miembros asignados.";
+    private const string NotYourMembersReservation = "Solo puedes cancelar reservas de tus miembros asignados.";
 
     private readonly GymSaaSDbContext _dbContext;
     private readonly ITenantProvider _tenantProvider;
+    private readonly IGymClock _gymClock;
 
-    public ClassesController(GymSaaSDbContext dbContext, ITenantProvider tenantProvider)
+    public ClassesController(GymSaaSDbContext dbContext, ITenantProvider tenantProvider, IGymClock gymClock)
     {
         _dbContext = dbContext;
         _tenantProvider = tenantProvider;
+        _gymClock = gymClock;
     }
+
+    private Guid? CurrentTrainerId =>
+        User.IsInRole(nameof(Role.Trainer)) && Guid.TryParse(User.FindFirst(ClaimTypes.NameIdentifier)?.Value, out var id)
+            ? id
+            : null;
+
+    // Owners and admins schedule classes and keep the catalog; a trainer books and cancels seats only
+    // for their own members. The attendee lists stay visible to every trainer on purpose: whoever runs
+    // the class needs to know who is coming.
+    private bool IsAnotherTrainersMember(Member? member) =>
+        member is not null && CurrentTrainerId is Guid trainerId && member.TrainerId != trainerId;
 
     // ---- Templates (the catalog registered in Configuracion) ----
 
@@ -41,6 +57,7 @@ public sealed class ClassesController : ControllerBase
     }
 
     [HttpPost("templates")]
+    [Authorize(Policy = "GymAdmin")]
     public async Task<ActionResult<ClassTemplateDto>> SaveTemplate(SaveClassTemplateRequest request, CancellationToken cancellationToken)
     {
         var name = (request.Name ?? string.Empty).Trim();
@@ -79,6 +96,7 @@ public sealed class ClassesController : ControllerBase
     }
 
     [HttpDelete("templates/{id:guid}")]
+    [Authorize(Policy = "GymAdmin")]
     public async Task<IActionResult> DeleteTemplate(Guid id, CancellationToken cancellationToken)
     {
         var template = await _dbContext.ClassTemplates.SingleOrDefaultAsync(t => t.Id == id, cancellationToken);
@@ -108,6 +126,7 @@ public sealed class ClassesController : ControllerBase
     }
 
     [HttpPost]
+    [Authorize(Policy = "GymAdmin")]
     public async Task<ActionResult<GymClassDto>> CreateClass(CreateClassRequest request, CancellationToken cancellationToken)
     {
         var name = (request.Name ?? string.Empty).Trim();
@@ -168,6 +187,7 @@ public sealed class ClassesController : ControllerBase
     }
 
     [HttpDelete("{id:guid}")]
+    [Authorize(Policy = "GymAdmin")]
     public async Task<IActionResult> DeleteClass(Guid id, CancellationToken cancellationToken)
     {
         var gymClass = await _dbContext.GymClasses.SingleOrDefaultAsync(c => c.Id == id, cancellationToken);
@@ -184,6 +204,14 @@ public sealed class ClassesController : ControllerBase
     [HttpPost("reservations")]
     public async Task<ActionResult<GymClassDto>> Reserve(CreateReservationRequest request, CancellationToken cancellationToken)
     {
+        // El cupo se cuenta y se ocupa con la fila de la clase bloqueada. Sin el bloqueo, dos
+        // recepcionistas reservando el ultimo cupo leian los dos "queda uno" y la clase quedaba
+        // sobrevendida. Una segunda reserva espera aqui a que la primera confirme y luego ve el cupo lleno.
+        await using var transaction = await _dbContext.Database.BeginTransactionAsync(cancellationToken);
+        await _dbContext.Database.ExecuteSqlInterpolatedAsync(
+            $"SELECT 1 FROM \"GymClasses\" WHERE \"Id\" = {request.ClassId} AND \"TenantId\" = {_tenantProvider.CurrentTenantId} FOR UPDATE",
+            cancellationToken);
+
         var gymClass = await _dbContext.GymClasses
             .Include(c => c.Reservations)
             .SingleOrDefaultAsync(c => c.Id == request.ClassId, cancellationToken);
@@ -194,6 +222,11 @@ public sealed class ClassesController : ControllerBase
         }
 
         var member = await LoadMemberWithLatestSubscriptionAsync(request.MemberId, cancellationToken);
+        if (IsAnotherTrainersMember(member))
+        {
+            return BadRequest(NotYourMember);
+        }
+
         var validation = ValidateMemberForReservation(member);
         if (validation is not null)
         {
@@ -222,6 +255,7 @@ public sealed class ClassesController : ControllerBase
             Status = Confirmed
         });
         await _dbContext.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
 
         var updated = await _dbContext.GymClasses
             .AsNoTracking()
@@ -234,10 +268,17 @@ public sealed class ClassesController : ControllerBase
     [HttpPost("reservations/{id:guid}/cancel")]
     public async Task<IActionResult> CancelReservation(Guid id, CancellationToken cancellationToken)
     {
-        var reservation = await _dbContext.Reservations.SingleOrDefaultAsync(r => r.Id == id, cancellationToken);
+        var reservation = await _dbContext.Reservations
+            .Include(r => r.Member)
+            .SingleOrDefaultAsync(r => r.Id == id, cancellationToken);
         if (reservation is null)
         {
             return NotFound();
+        }
+
+        if (IsAnotherTrainersMember(reservation.Member))
+        {
+            return BadRequest(NotYourMembersReservation);
         }
 
         reservation.Status = Cancelled;
@@ -250,7 +291,7 @@ public sealed class ClassesController : ControllerBase
             .Include(m => m.Subscriptions)
             .SingleOrDefaultAsync(m => m.Id == memberId && m.IsActive, cancellationToken);
 
-    private static string? ValidateMemberForReservation(Member? member)
+    private string? ValidateMemberForReservation(Member? member)
     {
         if (member is null)
         {
@@ -271,7 +312,7 @@ public sealed class ClassesController : ControllerBase
             return "El miembro tiene la mensualidad suspendida.";
         }
 
-        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var today = _gymClock.Today;
         if (subscription.EndDate < today)
         {
             return "El miembro tiene la mensualidad vencida.";

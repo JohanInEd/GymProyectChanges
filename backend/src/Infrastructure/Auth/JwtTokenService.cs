@@ -12,6 +12,10 @@ public sealed class JwtTokenService : IJwtTokenService
 {
     public const string TenantIdClaimType = "tenant_id";
 
+    // User.SessionVersion al emitir el token. Program.cs lo compara en cada peticion: si la cuenta lo
+    // subio despues (desactivada, contrasena nueva), el token deja de valer aunque no haya vencido.
+    public const string SessionVersionClaimType = "sv";
+
     private readonly JwtOptions _options;
 
     public JwtTokenService(IOptions<JwtOptions> options)
@@ -32,6 +36,7 @@ public sealed class JwtTokenService : IJwtTokenService
             new Claim(ClaimTypes.Role, user.Role.ToString()),
             new Claim(ClaimTypes.Email, user.Email),
             new Claim(ClaimTypes.Name, user.FullName),
+            new Claim(SessionVersionClaimType, user.SessionVersion.ToString(System.Globalization.CultureInfo.InvariantCulture)),
             new Claim(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString())
         };
 

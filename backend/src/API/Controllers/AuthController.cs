@@ -5,6 +5,8 @@ using System.Text;
 using System.Text.RegularExpressions;
 using GymSaaS.Application.Abstractions;
 using GymSaaS.Application.DTOs.Auth;
+using GymSaaS.Application.Email;
+using GymSaaS.Domain.Common;
 using GymSaaS.Domain.Entities;
 using GymSaaS.Domain.Enums;
 using GymSaaS.Infrastructure.Auth;
@@ -14,6 +16,8 @@ using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 namespace GymSaaS.API.Controllers;
@@ -30,7 +34,10 @@ public sealed class AuthController : ControllerBase
     private readonly IPasswordHasher<User> _passwordHasher;
     private readonly IEmailSender _emailSender;
     private readonly IConfiguration _configuration;
+    private readonly IExerciseLibrarySeeder _librarySeeder;
+    private readonly ILogger<AuthController> _logger;
     private readonly AccountLockoutOptions _lockoutOptions;
+    private readonly IGymClock _gymClock;
 
     public AuthController(
         GymSaaSDbContext dbContext,
@@ -39,7 +46,10 @@ public sealed class AuthController : ControllerBase
         IPasswordHasher<User> passwordHasher,
         IEmailSender emailSender,
         IConfiguration configuration,
-        IOptions<AccountLockoutOptions> lockoutOptions)
+        IExerciseLibrarySeeder librarySeeder,
+        ILogger<AuthController> logger,
+        IOptions<AccountLockoutOptions> lockoutOptions,
+        IGymClock gymClock)
     {
         _dbContext = dbContext;
         _inviteCodeService = inviteCodeService;
@@ -47,7 +57,10 @@ public sealed class AuthController : ControllerBase
         _passwordHasher = passwordHasher;
         _emailSender = emailSender;
         _configuration = configuration;
+        _librarySeeder = librarySeeder;
+        _logger = logger;
         _lockoutOptions = lockoutOptions.Value;
+        _gymClock = gymClock;
     }
 
     [HttpPost("login")]
@@ -62,6 +75,16 @@ public sealed class AuthController : ControllerBase
         {
             // Same generic answer for "no such account" and "wrong password" so login cannot be
             // used to discover which emails are registered.
+            return Unauthorized("Correo o contrasena incorrectos.");
+        }
+
+        // El codigo del gimnasio se valida antes que la contrasena, y a proposito no cuenta como
+        // intento fallido: equivocarse de gimnasio no es adivinar una credencial.
+        // El socio esta obligado a mandarlo; el personal puede omitirlo y entra como siempre. Todos
+        // los rechazos usan el mismo mensaje generico, para no convertir esto en una forma de
+        // preguntar "?este correo pertenece a este gimnasio?".
+        if (!await GymCodeMatchesAsync(request.GymCode, user, cancellationToken))
+        {
             return Unauthorized("Correo o contrasena incorrectos.");
         }
 
@@ -184,6 +207,7 @@ public sealed class AuthController : ControllerBase
         }
 
         var slug = await GenerateUniqueSlugAsync(gymName, cancellationToken);
+        var gymCode = await GenerateUniqueGymCodeAsync(cancellationToken);
 
         var planType = string.IsNullOrWhiteSpace(request.SubscriptionPlan)
             ? "trial"
@@ -194,6 +218,7 @@ public sealed class AuthController : ControllerBase
             Id = Guid.NewGuid(),
             Name = gymName,
             Slug = slug,
+            Code = gymCode,
             Country = country,
             City = city,
             Phone = phone,
@@ -216,13 +241,14 @@ public sealed class AuthController : ControllerBase
         owner.PasswordHash = _passwordHasher.HashPassword(owner, request.Password);
 
         var (rawVerifyToken, verifyTokenHash) = GenerateToken();
-        var trialStart = DateOnly.FromDateTime(DateTime.UtcNow);
+        var trialStart = _gymClock.Today;
 
+        var verifyTokenId = Guid.NewGuid();
         _dbContext.Gyms.Add(gym);
         _dbContext.Users.Add(owner);
         _dbContext.UserTokens.Add(new UserToken
         {
-            Id = Guid.NewGuid(),
+            Id = verifyTokenId,
             UserId = owner.Id,
             TokenHash = verifyTokenHash,
             Purpose = UserTokenPurpose.EmailVerification,
@@ -240,8 +266,25 @@ public sealed class AuthController : ControllerBase
         await _dbContext.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
 
-        // Side effect after the transaction commits (never inside it).
-        await SendVerificationEmailAsync(owner.Email, rawVerifyToken, cancellationToken);
+        // Side effect after the transaction commits (never inside it, and never blocking registration).
+        await SendVerificationEmailAsync(gym, owner, rawVerifyToken, verifyTokenId, cancellationToken);
+
+        // Biblioteca inicial: el gimnasio arranca con el catalogo estandar de ejercicios para que el
+        // entrenador tenga que asignar desde el primer dia y rara vez tenga que crear uno a mano. Se
+        // siembra despues del commit y fuera de la transaccion a proposito: un fallo aqui nunca debe
+        // tumbar un registro que ya es valido; si falla, el gimnasio queda sin ejercicios y el arranque
+        // lo rellena en el proximo inicio. Detras del flag Seed:ExerciseLibrary (kill switch).
+        if (_configuration.GetValue("Seed:ExerciseLibrary", true))
+        {
+            try
+            {
+                await _librarySeeder.SeedAsync(gym.Id, cancellationToken);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "No se pudo sembrar la biblioteca del gimnasio {GymId}.", gym.Id);
+            }
+        }
 
         return Ok(new AuthResponse(_jwtTokenService.CreateToken(owner), ToDto(owner)));
     }
@@ -254,10 +297,11 @@ public sealed class AuthController : ControllerBase
 
         if (user is not null && user.IsActive)
         {
+            var resetTokenId = Guid.NewGuid();
             var (rawToken, tokenHash) = GenerateToken();
             _dbContext.UserTokens.Add(new UserToken
             {
-                Id = Guid.NewGuid(),
+                Id = resetTokenId,
                 UserId = user.Id,
                 TokenHash = tokenHash,
                 Purpose = UserTokenPurpose.PasswordReset,
@@ -265,12 +309,36 @@ public sealed class AuthController : ControllerBase
             });
             await _dbContext.SaveChangesAsync(cancellationToken);
 
-            var link = $"{FrontendBaseUrl()}/?reset={rawToken}";
-            await _emailSender.SendAsync(
-                user.Email,
-                "Restablece tu contrasena - Gym Assist",
-                $"Recibimos una solicitud para restablecer tu contrasena. Abre este enlace (expira en 1 hora): <a href=\"{link}\">{link}</a>. Si no fuiste tu, ignora este correo.",
-                cancellationToken);
+            var gymInfo = await _dbContext.Gyms
+                .AsNoTracking()
+                .Where(g => g.Id == user.TenantId)
+                .Select(g => new { g.Name, g.Code })
+                .SingleOrDefaultAsync(cancellationToken);
+
+            var baseUrl = FrontendBaseUrl();
+            var link = $"{baseUrl}/?reset={rawToken}";
+            var rendered = GymEmailTemplates.BuildPasswordReset(
+                user.FullName,
+                link,
+                gymInfo?.Name,
+                gymInfo?.Code,
+                isMember: user.Role == Role.Client);
+
+            try
+            {
+                await _emailSender.SendAsync(
+                    new EmailMessage(
+                        user.Email,
+                        rendered.Subject,
+                        rendered.HtmlBody,
+                        rendered.TextBody,
+                        IdempotencyKey: $"pwd-reset-{resetTokenId:N}"),
+                    cancellationToken);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "No se pudo enviar el correo de restablecimiento al usuario {UserId}.", user.Id);
+            }
         }
 
         // Always the same response so this cannot be used to discover which emails exist.
@@ -303,6 +371,23 @@ public sealed class AuthController : ControllerBase
 
         token.User.PasswordHash = _passwordHasher.HashPassword(token.User, request.Password);
         token.UsedAt = DateTimeOffset.UtcNow;
+
+        // Quien recupera su cuenta tiene que poder entrar ya: el bloqueo por intentos fallidos se
+        // levanta (si no, alguien bloqueado por los intentos de un atacante resetea bien y sigue
+        // afuera). Y cualquier sesion abierta con la contrasena vieja — la de quien la robo — se cierra.
+        token.User.FailedLoginAttempts = 0;
+        token.User.LockoutEndsAt = null;
+        token.User.SessionVersion++;
+
+        var now = DateTimeOffset.UtcNow;
+        var siblings = await _dbContext.UserTokens
+            .Where(t => t.UserId == token.UserId && t.Id != token.Id
+                && t.Purpose == UserTokenPurpose.PasswordReset && t.UsedAt == null)
+            .ToListAsync(cancellationToken);
+        foreach (var sibling in siblings)
+        {
+            sibling.UsedAt = now;
+        }
         await _dbContext.SaveChangesAsync(cancellationToken);
 
         return Ok(new { message = "Tu contrasena fue actualizada. Ya puedes iniciar sesion." });
@@ -339,6 +424,28 @@ public sealed class AuthController : ControllerBase
         return Ok(new { message = "Tu correo fue verificado." });
     }
 
+    /// <summary>
+    /// Decide si el codigo recibido habilita a esta cuenta. Obligatorio para Role.Client (si no,
+    /// el paso del codigo seria puro adorno: bastaria con llamar a la API sin el), opcional para el
+    /// personal, que entra con correo y contrasena como siempre.
+    /// </summary>
+    private async Task<bool> GymCodeMatchesAsync(string? rawCode, User user, CancellationToken cancellationToken)
+    {
+        var code = GymCodeRules.Normalize(rawCode);
+
+        if (code is null)
+        {
+            return user.Role != Role.Client;
+        }
+
+        var gymId = await _dbContext.Gyms
+            .Where(g => g.Code == code && g.IsActive)
+            .Select(g => (Guid?)g.Id)
+            .SingleOrDefaultAsync(cancellationToken);
+
+        return gymId is not null && gymId == user.TenantId;
+    }
+
     private string FrontendBaseUrl() => (_configuration["Frontend:BaseUrl"] ?? string.Empty).TrimEnd('/');
 
     private static (string Raw, string Hash) GenerateToken()
@@ -350,14 +457,44 @@ public sealed class AuthController : ControllerBase
     private static string HashToken(string raw) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(raw))).ToLowerInvariant();
 
-    private async Task SendVerificationEmailAsync(string email, string rawToken, CancellationToken cancellationToken)
+    private async Task SendVerificationEmailAsync(
+        Gym gym,
+        User owner,
+        string rawToken,
+        Guid tokenId,
+        CancellationToken cancellationToken)
     {
-        var link = $"{FrontendBaseUrl()}/?verify={rawToken}";
-        await _emailSender.SendAsync(
-            email,
-            "Verifica tu correo - Gym Assist",
-            $"Bienvenido a Gym Assist. Confirma tu correo para activar tu cuenta: <a href=\"{link}\">{link}</a>",
-            cancellationToken);
+        var baseUrl = FrontendBaseUrl();
+        var dashboardUrl = string.IsNullOrWhiteSpace(baseUrl) ? "https://gymassist.online/app" : baseUrl;
+        var verifyUrl = $"{baseUrl}/?verify={rawToken}";
+
+        var rendered = GymEmailTemplates.BuildGymWelcomeVerification(
+            gym.Name,
+            owner.FullName,
+            gym.Code ?? "0000",
+            verifyUrl,
+            dashboardUrl,
+            gym.City);
+
+        try
+        {
+            await _emailSender.SendAsync(
+                new EmailMessage(
+                    owner.Email,
+                    rendered.Subject,
+                    rendered.HtmlBody,
+                    rendered.TextBody,
+                    IdempotencyKey: $"gym-welcome-{tokenId:N}"),
+                cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(
+                ex,
+                "No se pudo enviar el correo de bienvenida y verificacion al gimnasio {GymId} ({Email}).",
+                gym.Id,
+                owner.Email);
+        }
     }
 
     private async Task<string> GenerateUniqueSlugAsync(string gymName, CancellationToken cancellationToken)
@@ -375,6 +512,26 @@ public sealed class AuthController : ControllerBase
         }
 
         throw new InvalidOperationException("Could not generate a unique gym slug.");
+    }
+
+    private async Task<string> GenerateUniqueGymCodeAsync(CancellationToken cancellationToken)
+    {
+        // 4 digitos son 10.000 codigos posibles, y ese es el techo real de gimnasios que la
+        // plataforma puede tener. Con pocos gimnasios los choques son raros y 20 intentos sobran;
+        // cuando empiecen a fallar sera porque el espacio esta casi lleno, y ahi el codigo tendra
+        // que crecer a 5 o 6 digitos.
+        for (var attempt = 0; attempt < 20; attempt++)
+        {
+            var candidate = GymCodeRules.Random();
+            var exists = await _dbContext.Gyms.AnyAsync(g => g.Code == candidate, cancellationToken);
+            if (!exists)
+            {
+                return candidate;
+            }
+        }
+
+        throw new InvalidOperationException(
+            "No quedan codigos de gimnasio de 4 digitos disponibles. Hay que ampliar la longitud del codigo.");
     }
 
     private static string Slugify(string value)

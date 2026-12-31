@@ -6,8 +6,10 @@ public sealed record ProgressRecordDto(
     DateOnly Date,
     decimal? WeightKg,
     decimal? ChestCm,
+    decimal? ArmCm,
     decimal? WaistCm,
     decimal? HipCm,
+    decimal? LegCm,
     decimal? BodyFatPercentage,
     string? RecordedBy);
 
@@ -16,8 +18,10 @@ public sealed record AddProgressRecordRequest(
     DateOnly Date,
     decimal? WeightKg,
     decimal? ChestCm,
+    decimal? ArmCm,
     decimal? WaistCm,
     decimal? HipCm,
+    decimal? LegCm,
     decimal? BodyFatPercentage);
 
 public sealed record ProgressGoalDto(

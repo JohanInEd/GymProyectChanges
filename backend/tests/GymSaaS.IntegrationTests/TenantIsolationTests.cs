@@ -71,7 +71,7 @@ public sealed class TenantIsolationTests
         await alfa.PostAsync("/api/progress/records", new
         {
             memberId,
-            date = DateOnly.FromDateTime(DateTime.UtcNow),
+            date = GymDay.Today,
             weightKg = 62.5m
         });
 
@@ -180,7 +180,7 @@ public sealed class TenantIsolationTests
         });
         var goalId = goal.GetGuid("id");
 
-        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var today = GymDay.Today;
 
         var attempts = new (string Description, Func<Task<HttpResponseMessage>> Call)[]
         {
@@ -236,7 +236,7 @@ public sealed class TenantIsolationTests
 
         var memberId = await alfa.CreateMemberAsync("Intacta Alfa");
         var productId = await alfa.CreateProductAsync($"ALFA{Guid.NewGuid():N}"[..14], "Producto Intacto");
-        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var today = GymDay.Today;
 
         using (var _ = await beta.TryPutAsync($"/api/members/{memberId}", new { fullName = "Nombre Robado" })) { }
         using (var _ = await beta.TryDeleteAsync($"/api/members/{memberId}")) { }

@@ -29,6 +29,12 @@ public sealed class GymApiFactory : WebApplicationFactory<Program>
     public GymApiFactory(string connectionString) => _connectionString = connectionString;
 
     /// <summary>
+    /// El SQL que ejecuta la aplicacion, para las pruebas que necesitan mirar la consulta y no solo
+    /// la respuesta. Ver <see cref="SqlRecorder"/>: no graba nada hasta que alguien llama a Record().
+    /// </summary>
+    public SqlRecorder Sql { get; } = new();
+
+    /// <summary>
     /// The JWT settings the running application actually resolved. Read from the live host rather
     /// than hard-coded, so tests that mint or tamper with tokens stay correct no matter which
     /// configuration source wins.
@@ -51,6 +57,17 @@ public sealed class GymApiFactory : WebApplicationFactory<Program>
 
     private IConfiguration Configuration => Services.GetRequiredService<IConfiguration>();
 
+    /// <summary>
+    /// Program.cs rechaza el placeholder publico de appsettings.json desde agosto de 2026, y el host
+    /// de pruebas arranca justamente con ese archivo. Tiene que ser una variable de entorno y no una
+    /// fuente en memoria: Program.cs lee Jwt antes de builder.Build(), asi que las fuentes que anade
+    /// la factory llegan tarde — y una clave que solo viera la mitad del arranque dejaria a
+    /// AddJwtBearer validando con una y a las pruebas firmando con otra. Se pone una vez por proceso.
+    /// </summary>
+    static GymApiFactory() =>
+        Environment.SetEnvironmentVariable(
+            "Jwt__SigningKey", "integration-tests-only-signing-key-0123456789abcdef");
+
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.UseEnvironment("Testing");
@@ -61,7 +78,14 @@ public sealed class GymApiFactory : WebApplicationFactory<Program>
             {
                 ["ConnectionStrings:DefaultConnection"] = _connectionString,
                 ["Frontend:BaseUrl"] = "https://tests.local",
-                ["Cors:AllowedOrigins:0"] = "https://tests.local"
+                ["Cors:AllowedOrigins:0"] = "https://tests.local",
+                // El disparo automatico del sembrado queda apagado en pruebas: los gimnasios nacen con
+                // la biblioteca vacia, como asumen los tests que crean y cuentan ejercicios. El
+                // sembrador se ejercita directamente en ExerciseLibrarySeedingTests con el flag encendido.
+                ["Seed:ExerciseLibrary"] = "false",
+                // Las pruebas de integracion nunca deben llamar a Resend aunque exista una key en el entorno.
+                ["Email:ApiKey"] = "",
+                ["RESEND_API_KEY"] = ""
             });
         });
 
@@ -72,8 +96,9 @@ public sealed class GymApiFactory : WebApplicationFactory<Program>
             // being, the tests are pinned to their disposable database and can never reach a real one.
             RemoveDbContextRegistrations(services);
 
-            services.AddDbContext<GymSaaSDbContext>(options =>
-                options.UseNpgsql(_connectionString, npgsql => npgsql.CommandTimeout(30)));
+            services.AddDbContext<GymSaaSDbContext>(options => options
+                .UseNpgsql(_connectionString, npgsql => npgsql.CommandTimeout(30))
+                .AddInterceptors(Sql));
 
             services.AddSingleton<IStartupFilter, ClientIpStartupFilter>();
         });

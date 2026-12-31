@@ -1,4 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { optimizeLogo } from "../mediaCompression.js";
+import GymLogo from "./GymLogo.jsx";
+
+const LOGO_MAX_BYTES = 512 * 1024;
+const LOGO_ACCEPTED_TYPES = ["image/jpeg", "image/png", "image/webp"];
 
 const inputClass =
   "h-10 w-full rounded-md border border-gray-300 bg-white px-3 text-sm text-gray-950 outline-none transition focus:border-gray-900 focus:ring-2 focus:ring-gray-200 dark:border-gray-600 dark:bg-gray-900 dark:text-gray-50 dark:focus:border-gray-200 dark:focus:ring-gray-700";
@@ -13,15 +18,6 @@ const initialPlanForm = {
   durationDays: "30",
   maxClasses: "",
   description: "",
-};
-
-const initialClassTemplateForm = {
-  id: "",
-  name: "",
-  coach: "",
-  duration: "60",
-  capacity: "12",
-  room: "",
 };
 
 function Field({ label, children }) {
@@ -69,6 +65,12 @@ function TrashIcon(props) {
   );
 }
 
+// El precio se guarda en el formulario solo como digitos ("15000") y se muestra con puntos de miles
+// ("15.000"). Un <input type="number"> no admite separadores, por eso el campo es de texto.
+function formatThousands(digits) {
+  return digits ? new Intl.NumberFormat("es-CO").format(Number(digits)) : "";
+}
+
 function formatCurrency(value) {
   return new Intl.NumberFormat("es-CO", {
     style: "currency",
@@ -80,41 +82,41 @@ function formatCurrency(value) {
 export default function GymSetup({
   gymProfile,
   plans,
-  classCatalog = [],
   onboarding,
   onSaveGymProfile,
+  onUploadGymLogo,
+  onDeleteGymLogo,
   onCreatePlan,
   onDeletePlan,
-  onSaveClassTemplate,
-  onDeleteClassTemplate,
 }) {
   const [profileForm, setProfileForm] = useState(gymProfile);
   const [planForm, setPlanForm] = useState(initialPlanForm);
   const [planToDelete, setPlanToDelete] = useState(null);
-  const [classTemplateForm, setClassTemplateForm] = useState(initialClassTemplateForm);
-  const [classToDelete, setClassToDelete] = useState(null);
+  const [logoError, setLogoError] = useState("");
+  const [isLogoBusy, setIsLogoBusy] = useState(false);
+  const logoInputRef = useRef(null);
 
   useEffect(() => {
-    if (!planToDelete && !classToDelete) {
+    if (!planToDelete) {
       return;
     }
 
     function handleKeyDown(event) {
       if (event.key === "Escape") {
         setPlanToDelete(null);
-        setClassToDelete(null);
       }
     }
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [planToDelete, classToDelete]);
+  }, [planToDelete]);
 
   function editPlan(plan) {
     setPlanForm({
       id: plan.id,
       name: plan.name,
-      price: String(plan.price),
+      // Pesos enteros: con String(95000.5) quitar lo que no es digito daria 950005.
+      price: String(Math.round(plan.price)),
       durationDays: String(plan.durationDays),
       maxClasses: plan.maxClasses === null || plan.maxClasses === undefined ? "" : String(plan.maxClasses),
       description: plan.description || "",
@@ -133,60 +135,59 @@ export default function GymSetup({
     setPlanToDelete(null);
   }
 
-  function editClassTemplate(template) {
-    setClassTemplateForm({
-      id: template.id,
-      name: template.name,
-      coach: template.coach,
-      duration: String(template.duration),
-      capacity: String(template.capacity),
-      room: template.room,
-    });
-  }
-
-  function confirmDeleteClassTemplate() {
-    onDeleteClassTemplate(classToDelete.id);
-    if (classTemplateForm.id === classToDelete.id) {
-      setClassTemplateForm(initialClassTemplateForm);
-    }
-    setClassToDelete(null);
-  }
-
-  function updateClassTemplateField(field, value) {
-    setClassTemplateForm((current) => ({ ...current, [field]: value }));
-  }
-
-  function handleClassTemplateSubmit(event) {
-    event.preventDefault();
-
-    if (
-      !classTemplateForm.name.trim() ||
-      !classTemplateForm.coach.trim() ||
-      !classTemplateForm.room.trim() ||
-      !classTemplateForm.duration ||
-      !classTemplateForm.capacity
-    ) {
-      return;
-    }
-
-    onSaveClassTemplate({
-      id: classTemplateForm.id || crypto.randomUUID(),
-      name: classTemplateForm.name.trim(),
-      coach: classTemplateForm.coach.trim(),
-      duration: Number(classTemplateForm.duration),
-      capacity: Number(classTemplateForm.capacity),
-      room: classTemplateForm.room.trim(),
-    });
-
-    setClassTemplateForm(initialClassTemplateForm);
-  }
-
   function updateProfileField(field, value) {
     setProfileForm((current) => ({ ...current, [field]: value }));
   }
 
   function updatePlanField(field, value) {
     setPlanForm((current) => ({ ...current, [field]: value }));
+  }
+
+  async function handleLogoChange(event) {
+    const rawFile = event.target.files?.[0];
+    event.target.value = "";
+    if (!rawFile || !onUploadGymLogo) {
+      return;
+    }
+
+    setLogoError("");
+    if (!LOGO_ACCEPTED_TYPES.includes(rawFile.type)) {
+      setLogoError("El logo debe ser JPG, PNG o WebP.");
+      return;
+    }
+
+    setIsLogoBusy(true);
+    try {
+      const optimized = await optimizeLogo(rawFile, { maxBytes: LOGO_MAX_BYTES });
+      if (optimized.size > LOGO_MAX_BYTES) {
+        setLogoError("El logo supera 512 KB incluso optimizado. Prueba con otra imagen.");
+        return;
+      }
+
+      const result = await onUploadGymLogo(optimized);
+      if (result && !result.ok) {
+        setLogoError(result.message || "No se pudo subir el logo.");
+      }
+    } finally {
+      setIsLogoBusy(false);
+    }
+  }
+
+  async function handleLogoDelete() {
+    if (!onDeleteGymLogo) {
+      return;
+    }
+
+    setLogoError("");
+    setIsLogoBusy(true);
+    try {
+      const result = await onDeleteGymLogo();
+      if (result && !result.ok) {
+        setLogoError(result.message || "No se pudo quitar el logo.");
+      }
+    } finally {
+      setIsLogoBusy(false);
+    }
   }
 
   function handleProfileSubmit(event) {
@@ -245,6 +246,56 @@ export default function GymSetup({
               Guardar gimnasio
             </button>
           </div>
+
+          <div className="mt-4 flex flex-col gap-3 rounded-lg border border-dashed border-gray-300 bg-gray-50/70 p-3.5 dark:border-gray-600 dark:bg-gray-900/40 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-center gap-3">
+              <GymLogo
+                src={gymProfile.logoUrl}
+                name={profileForm.gymName || gymProfile.gymName}
+                className="h-14 w-14 rounded-xl"
+                textClassName="text-base font-black"
+              />
+              <div>
+                <p className="text-sm font-semibold text-gray-900 dark:text-white">Logo del gimnasio</p>
+                <p className="text-xs text-gray-500 dark:text-gray-400">
+                  PNG, JPG o WebP · max. 512 KB. Lo veran tus socios al ingresar con el codigo.
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                ref={logoInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                className="hidden"
+                onChange={handleLogoChange}
+              />
+              <button
+                type="button"
+                disabled={isLogoBusy || !onUploadGymLogo}
+                onClick={() => logoInputRef.current?.click()}
+                className="h-9 rounded-lg border border-gray-300 bg-white px-3.5 text-xs font-semibold text-gray-700 transition hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-60 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-200 dark:hover:bg-gray-700"
+              >
+                {isLogoBusy ? "Guardando..." : gymProfile.logoUrl ? "Cambiar logo" : "Subir logo"}
+              </button>
+              {gymProfile.logoUrl ? (
+                <button
+                  type="button"
+                  disabled={isLogoBusy || !onDeleteGymLogo}
+                  onClick={handleLogoDelete}
+                  className="h-9 rounded-lg px-3 text-xs font-semibold text-rose-600 transition hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-60 dark:text-rose-400 dark:hover:bg-rose-950/30"
+                >
+                  Quitar
+                </button>
+              ) : null}
+            </div>
+          </div>
+
+          {logoError ? (
+            <p role="alert" className="mt-2 text-xs font-medium text-rose-600 dark:text-rose-400">
+              {logoError}
+            </p>
+          ) : null}
 
           <div className="mt-4 grid gap-4 md:grid-cols-2">
             <Field label="Nombre del gimnasio">
@@ -308,7 +359,7 @@ export default function GymSetup({
               <h2 className="text-base font-semibold text-gray-950 dark:text-white">
                 {planForm.id ? "Editar plan" : "Registrar plan"}
               </h2>
-              <p className="text-sm text-gray-500 dark:text-gray-400">Crea planes que luego puedes asignar a clientes.</p>
+              <p className="text-sm text-gray-500 dark:text-gray-400">Crea planes que luego puedes asignar a miembros.</p>
             </div>
             <div className="flex gap-2">
               {planForm.id ? (
@@ -343,11 +394,11 @@ export default function GymSetup({
             <Field label="Precio COP">
               <input
                 className={inputClass}
-                type="number"
-                min="0"
-                value={planForm.price}
-                onChange={(event) => updatePlanField("price", event.target.value)}
-                placeholder="95000"
+                type="text"
+                inputMode="numeric"
+                value={formatThousands(planForm.price)}
+                onChange={(event) => updatePlanField("price", event.target.value.replace(/\D/g, ""))}
+                placeholder="95.000"
                 required
               />
             </Field>
@@ -388,15 +439,15 @@ export default function GymSetup({
           </div>
         </form>
 
-        <div className="overflow-hidden rounded-lg border border-gray-200 bg-white dark:border-gray-700 dark:bg-gray-800">
-          <div className="border-b border-gray-200 px-4 py-3 dark:border-gray-700">
+        <div className="overflow-hidden rounded-lg border border-gray-200 bg-white !shadow-lg !shadow-emerald-500/10 dark:border-gray-700 dark:bg-gray-800 dark:!shadow-emerald-900/30">
+          <div className="border-b border-l-4 border-gray-200 !border-l-emerald-500 px-4 py-3 dark:border-gray-700 dark:!border-l-emerald-400">
             <h2 className="text-base font-semibold text-gray-950 dark:text-white">Planes registrados</h2>
           </div>
           <div className="overflow-x-auto">
             <table className="min-w-full divide-y divide-gray-200 text-sm dark:divide-gray-700">
-              <thead className="bg-gray-50 text-left text-xs font-semibold uppercase tracking-wide text-gray-600 dark:bg-gray-900/70 dark:text-gray-300">
+              <thead className="bg-transparent text-left text-xs font-semibold uppercase tracking-wide text-gray-600 dark:text-gray-300">
                 <tr>
-                  <th className="px-4 py-3">Plan</th>
+                  <th className="border-l-4 border-l-emerald-500 px-4 py-3 dark:border-l-emerald-400">Plan</th>
                   <th className="px-4 py-3">Precio</th>
                   <th className="px-4 py-3">Duracion</th>
                   <th className="px-4 py-3">Clases</th>
@@ -445,154 +496,6 @@ export default function GymSetup({
             </table>
           </div>
         </div>
-
-        <form
-          onSubmit={handleClassTemplateSubmit}
-          className="rounded-lg border border-gray-200 bg-white p-4 dark:border-gray-700 dark:bg-gray-800"
-        >
-          <div className="flex flex-col gap-3 border-b border-gray-200 pb-3 dark:border-gray-700 sm:flex-row sm:items-center sm:justify-between">
-            <div>
-              <h2 className="text-base font-semibold text-gray-950 dark:text-white">
-                {classTemplateForm.id ? "Editar clase" : "Registrar clase"}
-              </h2>
-              <p className="text-sm text-gray-500 dark:text-gray-400">
-                Las clases registradas aparecen automaticamente al programar una clase.
-              </p>
-            </div>
-            <div className="flex gap-2">
-              {classTemplateForm.id ? (
-                <button
-                  type="button"
-                  onClick={() => setClassTemplateForm(initialClassTemplateForm)}
-                  className="h-10 rounded-xl border border-gray-300 px-4 text-sm font-semibold text-gray-600 transition hover:bg-gray-50 dark:border-gray-600 dark:text-gray-300 dark:hover:bg-gray-700"
-                >
-                  Cancelar
-                </button>
-              ) : null}
-              <button
-                type="submit"
-                className="h-10 rounded-xl bg-emerald-500 px-5 text-sm font-semibold text-white shadow-md shadow-emerald-500/20 transition hover:bg-emerald-600"
-              >
-                {classTemplateForm.id ? "Guardar cambios" : "Agregar clase"}
-              </button>
-            </div>
-          </div>
-
-          <div className="mt-4 grid gap-4 md:grid-cols-2 xl:grid-cols-4">
-            <Field label="Nombre de la clase">
-              <input
-                className={inputClass}
-                value={classTemplateForm.name}
-                onChange={(event) => updateClassTemplateField("name", event.target.value)}
-                placeholder="Spinning"
-                required
-              />
-            </Field>
-
-            <Field label="Entrenador">
-              <input
-                className={inputClass}
-                value={classTemplateForm.coach}
-                onChange={(event) => updateClassTemplateField("coach", event.target.value)}
-                placeholder="Nombre del entrenador"
-                required
-              />
-            </Field>
-
-            <Field label="Duracion (min)">
-              <input
-                className={inputClass}
-                type="number"
-                min="1"
-                value={classTemplateForm.duration}
-                onChange={(event) => updateClassTemplateField("duration", event.target.value)}
-                required
-              />
-            </Field>
-
-            <Field label="Capacidad">
-              <input
-                className={inputClass}
-                type="number"
-                min="1"
-                value={classTemplateForm.capacity}
-                onChange={(event) => updateClassTemplateField("capacity", event.target.value)}
-                required
-              />
-            </Field>
-
-            <div className="md:col-span-2 xl:col-span-4">
-              <Field label="Salon o espacio">
-                <input
-                  className={inputClass}
-                  value={classTemplateForm.room}
-                  onChange={(event) => updateClassTemplateField("room", event.target.value)}
-                  placeholder="Salon principal"
-                  required
-                />
-              </Field>
-            </div>
-          </div>
-        </form>
-
-        <div className="overflow-hidden rounded-lg border border-gray-200 bg-white dark:border-gray-700 dark:bg-gray-800">
-          <div className="border-b border-gray-200 px-4 py-3 dark:border-gray-700">
-            <h2 className="text-base font-semibold text-gray-950 dark:text-white">Registro de clases</h2>
-          </div>
-          <div className="overflow-x-auto">
-            <table className="min-w-full divide-y divide-gray-200 text-sm dark:divide-gray-700">
-              <thead className="bg-gray-50 text-left text-xs font-semibold uppercase tracking-wide text-gray-600 dark:bg-gray-900/70 dark:text-gray-300">
-                <tr>
-                  <th className="px-4 py-3">Clase</th>
-                  <th className="px-4 py-3">Entrenador</th>
-                  <th className="px-4 py-3">Duracion</th>
-                  <th className="px-4 py-3">Capacidad</th>
-                  <th className="px-4 py-3">Espacio</th>
-                  <th className="px-4 py-3 text-right">Acciones</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-gray-100 dark:divide-gray-700">
-                {classCatalog.length === 0 ? (
-                  <tr>
-                    <td colSpan={6} className="px-4 py-6 text-center text-gray-500 dark:text-gray-400">
-                      Aun no hay clases registradas.
-                    </td>
-                  </tr>
-                ) : (
-                  classCatalog.map((template) => (
-                    <tr key={template.id} className="bg-white dark:bg-gray-800">
-                      <td className="px-4 py-3 font-medium text-gray-950 dark:text-white">{template.name}</td>
-                      <td className="px-4 py-3 text-gray-700 dark:text-gray-300">{template.coach}</td>
-                      <td className="px-4 py-3 text-gray-700 dark:text-gray-300">{template.duration} min</td>
-                      <td className="px-4 py-3 text-gray-700 dark:text-gray-300">{template.capacity} cupos</td>
-                      <td className="px-4 py-3 text-gray-700 dark:text-gray-300">{template.room}</td>
-                      <td className="px-4 py-3 text-right">
-                        <button
-                          type="button"
-                          onClick={() => editClassTemplate(template)}
-                          aria-label="Editar clase"
-                          title="Editar clase"
-                          className="inline-flex h-8 w-8 items-center justify-center rounded-md text-sky-600 transition hover:bg-sky-50 hover:text-sky-700 dark:text-sky-400 dark:hover:bg-sky-950/40"
-                        >
-                          <PencilIcon className="h-4 w-4" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setClassToDelete(template)}
-                          aria-label="Eliminar clase"
-                          title="Eliminar clase"
-                          className="ml-1 inline-flex h-8 w-8 items-center justify-center rounded-md text-rose-600 transition hover:bg-rose-50 hover:text-rose-700 dark:text-rose-400 dark:hover:bg-rose-950/40"
-                        >
-                          <TrashIcon className="h-4 w-4" />
-                        </button>
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
-        </div>
       </div>
 
       <aside className="space-y-6">
@@ -626,7 +529,15 @@ export default function GymSetup({
         ) : null}
 
         <div className="rounded-lg border border-gray-200 bg-white p-4 dark:border-gray-700 dark:bg-gray-800">
-          <h2 className="text-base font-semibold text-gray-950 dark:text-white">{gymProfile.gymName}</h2>
+          <div className="flex items-center gap-3">
+            <GymLogo
+              src={gymProfile.logoUrl}
+              name={gymProfile.gymName}
+              className="h-12 w-12 rounded-xl"
+              textClassName="text-sm font-black"
+            />
+            <h2 className="text-base font-semibold text-gray-950 dark:text-white">{gymProfile.gymName}</h2>
+          </div>
           <div className="mt-3 space-y-2 text-sm text-gray-600 dark:text-gray-300">
             <p>{gymProfile.city || "Ciudad pendiente"}</p>
             {/* El rol acompana al nombre como etiqueta: es un dato fijo del dueno,
@@ -681,53 +592,6 @@ export default function GymSetup({
             <button
               type="button"
               onClick={confirmDeletePlan}
-              className="h-10 rounded-xl bg-rose-600 px-4 text-sm font-semibold text-white shadow-md shadow-rose-600/20 transition hover:bg-rose-700"
-            >
-              Eliminar
-            </button>
-          </div>
-        </div>
-      </div>
-    ) : null}
-
-    {classToDelete ? (
-      <div
-        className="fixed inset-0 z-50 flex items-center justify-center bg-gray-950/50 p-4"
-        onClick={() => setClassToDelete(null)}
-      >
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="delete-class-title"
-          onClick={(event) => event.stopPropagation()}
-          className="w-full max-w-sm rounded-lg border border-gray-200 bg-white p-5 shadow-xl dark:border-gray-700 dark:bg-gray-800"
-        >
-          <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-rose-100 text-rose-600 dark:bg-rose-950/40 dark:text-rose-400">
-              <TrashIcon className="h-5 w-5" />
-            </div>
-            <h2 id="delete-class-title" className="text-base font-semibold text-gray-950 dark:text-white">
-              Eliminar clase
-            </h2>
-          </div>
-
-          <p className="mt-3 text-sm text-gray-600 dark:text-gray-300">
-            Seguro que deseas eliminar la clase{" "}
-            <span className="font-semibold text-gray-950 dark:text-white">{classToDelete.name}</span>? Esta accion no
-            se puede deshacer.
-          </p>
-
-          <div className="mt-5 flex justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => setClassToDelete(null)}
-              className="h-10 rounded-xl border border-gray-300 px-4 text-sm font-semibold text-gray-600 transition hover:bg-gray-50 dark:border-gray-600 dark:text-gray-300 dark:hover:bg-gray-700"
-            >
-              Cancelar
-            </button>
-            <button
-              type="button"
-              onClick={confirmDeleteClassTemplate}
               className="h-10 rounded-xl bg-rose-600 px-4 text-sm font-semibold text-white shadow-md shadow-rose-600/20 transition hover:bg-rose-700"
             >
               Eliminar

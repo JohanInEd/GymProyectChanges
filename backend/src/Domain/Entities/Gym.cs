@@ -7,6 +7,13 @@ public sealed class Gym
     public Guid Id { get; set; }
     public required string Name { get; set; }
     public required string Slug { get; set; }
+
+    // El codigo de 4 digitos que el cliente escribe para entrar a la app (se imprime en recepcion).
+    // Es distinto de Slug (identificador de URL, generado del nombre) y de InviteCode (de un solo
+    // uso, sirve para registrar el gimnasio, no para entrar). Se guarda como texto para no perder
+    // los ceros a la izquierda: "0042" no es 42. Nullable solo por los gimnasios que ya existian
+    // antes de esta columna; los nuevos siempre reciben uno en el registro.
+    public string? Code { get; set; }
     public string? LegalName { get; set; }
     public string? TaxId { get; set; }
     public string? Email { get; set; }

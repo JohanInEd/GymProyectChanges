@@ -117,6 +117,28 @@ button {
   background-position: -50% 0;
 }
 
+/* El fondo del recorte anatomico del filtro por grupo muscular (MuscleGroupFilter). La rejilla fina
+   da la sensacion de lamina de anatomia y, sobre todo, da escala: sin ella un primer plano del
+   pectoral y uno del gluteo se ven igual de "grandes" y se pierde la idea de que se ha hecho zoom.
+   Va aqui y no en una clase arbitraria de Tailwind porque son dos degradados con su variante oscura,
+   y en el JSX ocuparian mas que la tarjeta entera. */
+.muscle-lens-grid {
+  background-image:
+    linear-gradient(to right, rgba(148, 163, 184, 0.16) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(148, 163, 184, 0.16) 1px, transparent 1px);
+  background-size: 14px 14px;
+}
+
+.dark .muscle-lens-grid {
+  background-image:
+    linear-gradient(to right, rgba(148, 163, 184, 0.1) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(148, 163, 184, 0.1) 1px, transparent 1px);
+}
+
+.muscle-lens-spot {
+  background: radial-gradient(circle at 50% 46%, rgba(16, 185, 129, 0.35), transparent 62%);
+}
+
 .app-content table tbody tr {
   transition: background-color 160ms ease;
 }
@@ -174,7 +196,19 @@ button {
   .animate-float,
   .animate-float-slow,
   .animate-pop-in,
+  .animate-lens-pulse,
+  .animate-tile-in,
   .animate-ping {
+    animation: none;
+  }
+
+  /* El icono de las tarjetas de metricas lleva la clase `group-hover:animate-icon-nudge`, no
+     `animate-icon-nudge`, asi que no basta con sumarlo a la lista de arriba: hay que repetir el
+     selector que genera Tailwind. La media query no aporta especificidad, y aquel selector pesa
+     (0,3,0), asi que este tiene que igualarlo y llegar despues — lo hace, porque este archivo
+     escribe sus reglas propias debajo de `@tailwind utilities`. */
+  .group:hover .group-hover\:animate-icon-nudge,
+  .group:hover .group-hover\:animate-lens-scan {
     animation: none;
   }
 

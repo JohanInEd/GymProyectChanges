@@ -4,12 +4,6 @@ const icons = {
       <path d="M4 19V9M10 19V5M16 19v-7M22 19V3" strokeLinecap="round" />
     </svg>
   ),
-  analytics: (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
-      <path d="M4 19V9M10 19V5M16 19v-7M22 19V3" strokeLinecap="round" />
-      <path d="m3 7 5-4 5 4 7-5" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  ),
   clients: (
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
       <path d="M13 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2M7 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM19 8v6M22 11h-6" strokeLinecap="round" strokeLinejoin="round" />
@@ -18,17 +12,6 @@ const icons = {
   checkin: (
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
       <path d="M9 11l3 3L22 4M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  ),
-  membership: (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
-      <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  ),
-  progress: (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
-      <path d="M3 20h18M5 16l4-5 4 3 6-8" strokeLinecap="round" strokeLinejoin="round" />
-      <circle cx="5" cy="16" r="1.5" /><circle cx="9" cy="11" r="1.5" /><circle cx="13" cy="14" r="1.5" /><circle cx="19" cy="6" r="1.5" />
     </svg>
   ),
   classes: (
@@ -48,6 +31,32 @@ const icons = {
       <path d="M3 21h18M5 21V9l7-5 7 5v12M9 21v-6h6v6M8 11h.01M12 11h.01M16 11h.01" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   ),
+  // Torre de discos con su bastidor y el cable: es lo que distingue a una maquina de gimnasio del
+  // peso libre, y por eso se lee como "maquina" y no como "ejercicio". Sin lineas internas finas —
+  // a 20 pixeles se empastan; tres discos separados y el eje que los atraviesa aguantan el tamano.
+  machines: (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+      <path d="M4 21V4h16v17" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M12 4v13" strokeLinecap="round" />
+      <path d="M8 10h8M8 13.5h8M8 17h8" strokeLinecap="round" />
+    </svg>
+  ),
+  // Mancuerna: el movimiento que se hace, no el aparato donde se hace. Diagonal a proposito, para
+  // que no se confunda con la barra horizontal del logotipo de la cabecera.
+  exercises: (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+      <path d="m6.5 6.5 11 11M21 21l-1-1M3 3l1 1M18 22l4-4M2 6l4-4M3 10l7-7M14 21l7-7" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  ),
+  // Tabla con lista: la rutina es lo prescrito, series y repeticiones marcadas por dia. No se usa un
+  // calendario porque ese ya es el icono de Clases.
+  routines: (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+      <rect x="8" y="2" width="8" height="4" rx="1" />
+      <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M12 11h4M12 16h4M8 11h.01M8 16h.01" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  ),
   setup: (
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
       <circle cx="12" cy="12" r="3" />
@@ -60,6 +69,17 @@ const icons = {
     </svg>
   ),
 };
+
+// Una pestana sin icono no se veia rota, solo desalineada: el hueco de 20px seguia ahi y la etiqueta
+// quedaba corrida respecto a sus vecinas. Asi llegaron Maquinas, Ejercicios y Rutinas a produccion
+// sin que nadie lo notara. Este respaldo mantiene la fila cuadrada y se ve lo bastante generico como
+// para que quien anada una pestana se acuerde de darle el suyo.
+const fallbackIcon = (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+    <circle cx="12" cy="12" r="8" />
+    <circle cx="12" cy="12" r="2" />
+  </svg>
+);
 
 export default function Tabs({ tabs, activeTab, onChange, variant = "default" }) {
   const isSidebar = variant === "sidebar";
@@ -110,7 +130,7 @@ export default function Tabs({ tabs, activeTab, onChange, variant = "default" })
                 key={isActive ? "active" : "inactive"}
                 className={`h-5 w-5 shrink-0 ${isActive ? "animate-pop-in text-white" : "text-slate-400 group-hover:text-emerald-500"}`}
               >
-                {icons[tab.id]}
+                {icons[tab.id] || fallbackIcon}
               </span>
               {tab.label}
             </button>

@@ -1,4 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import AnalyticsDashboard from "./AnalyticsDashboard.jsx";
+import MemberAvatar from "./MemberAvatar.jsx";
+import { addDaysIso, gymDateOf, todayIso } from "../dates.js";
 
 const inputClass =
   "h-10 w-full rounded-md border border-gray-300 bg-white px-3 text-sm text-gray-950 outline-none transition focus:border-gray-900 focus:ring-2 focus:ring-gray-200 dark:border-gray-600 dark:bg-gray-900 dark:text-gray-50 dark:focus:border-gray-200 dark:focus:ring-gray-700";
@@ -8,6 +11,8 @@ const paymentMethods = ["Efectivo", "Transferencia", "Tarjeta"];
 const expenseCategoryStyles = {
   Infraestructura: {
     border: "border-amber-300 dark:border-amber-700",
+    accent: "border-l-amber-300 dark:border-l-amber-700",
+    hover: "hover:!bg-amber-50 dark:hover:!bg-amber-950/40",
     text: "text-amber-600 dark:text-amber-400",
     circle: "bg-amber-100 text-amber-600 dark:bg-amber-900/50 dark:text-amber-300",
     icon: (
@@ -20,6 +25,8 @@ const expenseCategoryStyles = {
   },
   Maquinaria: {
     border: "border-fuchsia-300 dark:border-fuchsia-700",
+    accent: "border-l-fuchsia-300 dark:border-l-fuchsia-700",
+    hover: "hover:!bg-fuchsia-50 dark:hover:!bg-fuchsia-950/40",
     text: "text-fuchsia-600 dark:text-fuchsia-400",
     circle: "bg-fuchsia-100 text-fuchsia-600 dark:bg-fuchsia-900/50 dark:text-fuchsia-300",
     icon: (
@@ -35,20 +42,64 @@ const expenseCategoryStyles = {
   },
   Servicios: {
     border: "border-sky-300 dark:border-sky-700",
+    accent: "border-l-sky-300 dark:border-l-sky-700",
+    hover: "hover:!bg-sky-50 dark:hover:!bg-sky-950/40",
     text: "text-sky-600 dark:text-sky-400",
     circle: "bg-sky-100 text-sky-600 dark:bg-sky-900/50 dark:text-sky-300",
     icon: <path d="M13 2 3 14h7l-1 8 10-12h-7l1-8z" strokeLinecap="round" strokeLinejoin="round" />,
   },
 };
 
+// Acento izquierdo + sombra de las tarjetas de datos, el mismo tratamiento que el formulario de
+// "Crear cliente". Aqui el color dice de que trata la tabla: verde lo que entra, rojo lo que se
+// debe o sale. En "Gastos recientes" cada fila lleva ademas el color de su categoria.
+// El "!" no es decorativo: index.css trae dos reglas globales mas especificas que las utilidades
+// de Tailwind (`.app-content .border-gray-200` fija el color del borde y
+// `.app-content .overflow-hidden.rounded-lg` fija la sombra), y estas tarjetas llevan justo esas
+// clases. Sin el important, la linea sale gris y la sombra gris.
+const dataCardAccent = {
+  emerald: "!shadow-lg !shadow-emerald-500/10 dark:!shadow-emerald-900/30",
+  rose: "!shadow-lg !shadow-rose-500/10 dark:!shadow-rose-900/30",
+};
+
+// La linea vertical izquierda. Donde va depende de si las filas ya tienen color propio:
+//   - Sin color por fila (Pagos recientes, Cartera por cobrar): en la tarjeta, baja completa.
+//   - Con color por fila (Gastos recientes, por categoria): solo en el encabezado y el
+//     subencabezado, para que no corra pegada a las lineas de color de cada fila.
+const leftLine = {
+  emerald: "border-l-4 !border-l-emerald-500 dark:!border-l-emerald-400",
+  rose: "border-l-4 !border-l-rose-500 dark:!border-l-rose-400",
+};
+
+// La linea de cada fila de "Gastos recientes" y su color al pasar el mouse. `accent` usa el mismo
+// tono que el `border` de la tarjeta de esa categoria arriba (300 en claro, 700 en oscuro): son la
+// misma cosa vista en dos sitios, si se separan la tabla deja de leerse contra las tarjetas.
+// Un gasto de una categoria que no este en el mapa (las tres son las unicas que ofrece el
+// formulario, pero el backend no lo impone) cae al rojo de la tarjeta en vez de quedarse sin linea.
+function getExpenseRowStyle(category) {
+  const style = expenseCategoryStyles[category];
+
+  return {
+    accent: style?.accent || "border-l-rose-300 dark:border-l-rose-700",
+    hover: style?.hover || "hover:!bg-rose-50 dark:hover:!bg-rose-950/40",
+  };
+}
+
 const initialExpenseForm = {
   category: "Servicios",
   description: "",
   amount: "",
-  expenseDate: new Date().toISOString().slice(0, 10),
+  expenseDate: todayIso(),
   paymentMethod: "Transferencia",
   provider: "",
 };
+
+// Mismas abreviaturas que MonthAbbreviations en FinanceController, para rellenar los meses
+// que la historia no traiga sin que el eje cambie de idioma a mitad del año.
+const MONTH_ABBREVIATIONS = ["Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"];
+
+// Mitad del ancho del globo del grafico (w-52 = 208px). Si cambia esa clase, cambia esto.
+const HALF_TOOLTIP_PX = 104;
 
 function formatCurrency(value, currency = "USD") {
   return new Intl.NumberFormat("es-CO", {
@@ -154,6 +205,19 @@ function describeDueDate(daysUntilDue) {
   return `Faltan ${daysUntilDue} dias`;
 }
 
+// El pastel que toma cada fila de "Pagos recientes" al pasar el mouse. Son los mismos estados y
+// el mismo orden de respaldo que PaymentStatusBadge justo debajo, a proposito: la fila se tiñe del
+// color de la insignia que muestra, no de un tono fijo de la tarjeta.
+// El "!" no es decorativo: index.css pinta `.app-content table tbody tr:hover` de gris y esa regla
+// le gana a una utilidad de Tailwind. Sin el important la fila sale gris. Mismo motivo que en
+// MembersTable y que en las filas de "Gastos recientes".
+const paymentRowHover = {
+  Paid: "hover:!bg-emerald-50 dark:hover:!bg-emerald-950/40",
+  Pending: "hover:!bg-amber-50 dark:hover:!bg-amber-950/40",
+  Failed: "hover:!bg-rose-50 dark:hover:!bg-rose-950/40",
+  Refunded: "hover:!bg-gray-100 dark:hover:!bg-gray-800/60",
+};
+
 function PaymentStatusBadge({ status }) {
   const styles = {
     Paid: "bg-green-100 text-green-800 dark:bg-green-900/40 dark:text-green-200",
@@ -197,6 +261,22 @@ function MetricCard({ label, value, detail, tone = "default", icon = "arrow" }) 
     warning: "bg-amber-500 dark:bg-amber-300",
     negative: "bg-rose-500 dark:bg-rose-300",
   };
+  // Solo el color de la sombra al pasar el mouse. En reposo las cinco tarjetas comparten la misma
+  // sombra gris (va en la tarjeta, junto al tamaño: shadow-lg en reposo, shadow-xl al pasar el
+  // mouse) y el color del tono aparece solo en hover, igual que la barra de acento de arriba: la
+  // fila entera se ve neutra y quieta hasta que el usuario apunta a una tarjeta concreta.
+  // En oscuro baja a un tono 900 y sube la opacidad, porque un 500 al 20% sobre un fondo casi
+  // negro no se ve — el mismo criterio que dataCardAccent. Aqui no hace falta el "!" que si llevan
+  // aquellas: las reglas de index.css que pisan la sombra apuntan a `article.rounded-lg` y estas
+  // tarjetas son `rounded-2xl`, asi que no compiten. Y el hover gana sobre la sombra gris en
+  // reposo por especificidad (`:hover` pesa mas que una clase), no por el orden de las clases.
+  const shadowStyles = {
+    default: "hover:shadow-slate-500/30 dark:hover:shadow-slate-950/60",
+    positive: "hover:shadow-emerald-500/30 dark:hover:shadow-emerald-900/50",
+    info: "hover:shadow-sky-500/30 dark:hover:shadow-sky-900/50",
+    warning: "hover:shadow-amber-500/30 dark:hover:shadow-amber-900/50",
+    negative: "hover:shadow-rose-500/30 dark:hover:shadow-rose-900/50",
+  };
   const icons = {
     arrow: <path d="M5 12h14M13 6l6 6-6 6" strokeLinecap="round" strokeLinejoin="round" />,
     income: (
@@ -220,14 +300,18 @@ function MetricCard({ label, value, detail, tone = "default", icon = "arrow" }) 
   };
 
   return (
-    <article className="group relative overflow-hidden rounded-2xl border border-slate-200/80 bg-white p-5 transition hover:-translate-y-0.5 hover:shadow-lg dark:border-slate-800 dark:bg-slate-900">
+    <article
+      className={`group relative overflow-hidden rounded-2xl border border-slate-200/80 bg-white p-5 shadow-lg shadow-slate-500/25 transition hover:-translate-y-0.5 hover:shadow-xl dark:border-slate-800 dark:bg-slate-900 dark:shadow-slate-950/60 ${shadowStyles[tone]}`}
+    >
       <span
         aria-hidden="true"
         className={`absolute inset-x-0 top-0 h-1 origin-left scale-x-0 transition-transform duration-300 group-hover:scale-x-100 ${accentStyles[tone]}`}
       />
       <div className="flex items-start justify-between gap-3">
         <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-slate-500 dark:text-slate-400">{label}</p>
-        <span className={`flex h-9 w-9 items-center justify-center rounded-xl ${iconStyles[tone]}`}>
+        <span
+          className={`flex h-9 w-9 items-center justify-center rounded-xl group-hover:animate-icon-nudge ${iconStyles[tone]}`}
+        >
           <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
             {icons[icon] || icons.arrow}
           </svg>
@@ -292,22 +376,17 @@ function formatDateShort(value) {
   return `${byType.day} ${byType.month} ${byType.year}`;
 }
 
-function todayIso() {
-  return new Date().toISOString().slice(0, 10);
-}
-
-function addDaysToIsoDate(isoDate, days) {
-  const [year, month, day] = isoDate.split("-").map(Number);
-  const date = new Date(year, month - 1, day);
-  date.setDate(date.getDate() + days);
-  return date.toISOString().slice(0, 10);
-}
 
 function ClientPaymentsTable({ members, plans, currency, onCancel, onRenew, onToggleSuspend, initialNameQuery = "" }) {
   const [nameQuery, setNameQuery] = useState(initialNameQuery);
   const [paymentMethodByMember, setPaymentMethodByMember] = useState({});
   const [startDateByMember, setStartDateByMember] = useState({});
   const [planByMember, setPlanByMember] = useState({});
+  // Fila que esta guardando, para no mandar el cobro dos veces con un doble clic.
+  const [renewingMemberId, setRenewingMemberId] = useState(null);
+  // Un id de pago por socio, el mismo en cada reintento hasta que el servidor confirma: si la primera
+  // peticion si entro y solo se perdio la respuesta, el reintento devuelve ese pago en vez de cobrar otro.
+  const pendingPaymentIds = useRef({});
 
   const visibleMembers = useMemo(() => {
     const query = nameQuery.trim().toLowerCase();
@@ -335,18 +414,50 @@ function ClientPaymentsTable({ members, plans, currency, onCancel, onRenew, onTo
     return getSelectedPlan(member)?.durationDays || 30;
   }
 
+  // La vista previa hace la misma cuenta que el servidor (FinanceController.RegisterPayment): el
+  // periodo nuevo arranca el dia del pago o el dia que vence el actual, lo que llegue despues. Asi
+  // quien paga antes de vencer ve sumados los dias que le quedaban, que es lo que de verdad recibe.
+  function getRenewalAnchor(member) {
+    const paidOn = getStartDate(member.memberId);
+    return member.endDate && member.endDate > paidOn ? member.endDate : paidOn;
+  }
+
+  function getComputedStartDate(member) {
+    // Una mensualidad que sigue corriendo conserva su inicio; solo una vencida abre un periodo nuevo.
+    return member.endDate && member.endDate >= todayIso() && member.startDate ? member.startDate : getRenewalAnchor(member);
+  }
+
   function getComputedEndDate(member) {
-    return addDaysToIsoDate(getStartDate(member.memberId), getPlanDuration(member));
+    return addDaysIso(getRenewalAnchor(member), getPlanDuration(member));
   }
 
   function getDisplayValue(member) {
-    const selectedPlan = getSelectedPlan(member);
+    return getSelectedPlan(member)?.price;
+  }
 
-    if (getSelectedPlanName(member) === member.planName) {
-      return member.subscriptionValue || selectedPlan?.price;
+  async function handleRenew(member) {
+    if (renewingMemberId) return;
+
+    const memberId = member.memberId;
+    if (!pendingPaymentIds.current[memberId]) {
+      pendingPaymentIds.current[memberId] = crypto.randomUUID();
     }
 
-    return selectedPlan?.price;
+    setRenewingMemberId(memberId);
+    try {
+      const result = await onRenew(
+        memberId,
+        getMethod(memberId),
+        getStartDate(memberId),
+        getSelectedPlanName(member),
+        pendingPaymentIds.current[memberId],
+      );
+      if (result?.ok) {
+        delete pendingPaymentIds.current[memberId];
+      }
+    } finally {
+      setRenewingMemberId(null);
+    }
   }
 
   return (
@@ -354,7 +465,7 @@ function ClientPaymentsTable({ members, plans, currency, onCancel, onRenew, onTo
       <div className="flex items-start justify-between gap-4">
         <div>
           <h3 className="text-sm font-semibold text-gray-950 dark:text-white">Registrar pago</h3>
-          <p className="text-xs text-gray-500 dark:text-gray-400">Busca un cliente para renovar su membresia o suspenderla.</p>
+          <p className="text-xs text-gray-500 dark:text-gray-400">Busca un miembro para renovar su membresia o suspenderla.</p>
         </div>
         <button type="button" onClick={onCancel} className="text-sm font-medium text-gray-500 hover:text-gray-950 dark:hover:text-white">
           Cerrar
@@ -371,15 +482,17 @@ function ClientPaymentsTable({ members, plans, currency, onCancel, onRenew, onTo
         />
       </div>
 
-      <div className="mt-4 overflow-hidden rounded-lg border border-gray-200 bg-white dark:border-gray-700 dark:bg-gray-900">
+      <div
+        className={`mt-4 overflow-hidden rounded-lg border border-gray-200 bg-white dark:border-gray-700 dark:bg-gray-900 ${dataCardAccent.emerald}`}
+      >
         <div className="overflow-x-auto">
           <table className="min-w-full divide-y divide-gray-200 text-sm dark:divide-gray-700">
-            <thead className="bg-gray-50 text-left text-xs font-semibold uppercase tracking-wide text-gray-600 dark:bg-gray-900/70 dark:text-gray-300">
+            <thead className="bg-transparent text-left text-xs font-semibold uppercase tracking-wide text-gray-600 dark:text-gray-300">
               <tr>
-                <th className="px-4 py-3">Nombre</th>
+                <th className={`${leftLine.emerald} px-4 py-3`}>Nombre</th>
                 <th className="px-4 py-3">Membresia</th>
                 <th className="px-4 py-3">Valor</th>
-                <th className="px-4 py-3">Nueva fecha de inicio</th>
+                <th className="px-4 py-3">Fecha del pago</th>
                 <th className="px-4 py-3">Inicio / Vence</th>
                 <th className="px-4 py-3">Medio de pago</th>
                 <th className="px-4 py-3">Acciones</th>
@@ -389,7 +502,7 @@ function ClientPaymentsTable({ members, plans, currency, onCancel, onRenew, onTo
               {visibleMembers.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="px-4 py-6 text-center text-gray-500 dark:text-gray-400">
-                    No se encontraron clientes con los filtros aplicados.
+                    No se encontraron miembros con los filtros aplicados.
                   </td>
                 </tr>
               ) : (
@@ -399,8 +512,13 @@ function ClientPaymentsTable({ members, plans, currency, onCancel, onRenew, onTo
                   return (
                     <tr key={member.memberId}>
                       <td className="px-4 py-3">
-                        <p className="font-medium text-gray-950 dark:text-white">{member.fullName}</p>
-                        <p className="text-xs text-gray-500 dark:text-gray-400">{member.email}</p>
+                        <div className="flex items-center gap-3">
+                          <MemberAvatar member={member} />
+                          <div className="min-w-0">
+                            <p className="font-medium text-gray-950 dark:text-white">{member.fullName}</p>
+                            <p className="text-xs text-gray-500 dark:text-gray-400">{member.email}</p>
+                          </div>
+                        </div>
                       </td>
                       <td className="px-4 py-3">
                         <select
@@ -425,13 +543,14 @@ function ClientPaymentsTable({ members, plans, currency, onCancel, onRenew, onTo
                           type="date"
                           className={inputClass}
                           value={getStartDate(member.memberId)}
+                          max={todayIso()}
                           onChange={(event) =>
                             setStartDateByMember((current) => ({ ...current, [member.memberId]: event.target.value }))
                           }
                         />
                       </td>
                       <td className="whitespace-nowrap px-4 py-3 text-gray-700 dark:text-gray-300">
-                        <div>{formatDateShort(getStartDate(member.memberId))}</div>
+                        <div>{formatDateShort(getComputedStartDate(member))}</div>
                         <div>{formatDateShort(getComputedEndDate(member))}</div>
                       </td>
                       <td className="px-4 py-3">
@@ -451,17 +570,11 @@ function ClientPaymentsTable({ members, plans, currency, onCancel, onRenew, onTo
                         <div className="flex flex-wrap gap-2">
                           <button
                             type="button"
-                            onClick={() =>
-                              onRenew(
-                                member.memberId,
-                                getMethod(member.memberId),
-                                getStartDate(member.memberId),
-                                getSelectedPlanName(member),
-                              )
-                            }
-                            className="h-9 rounded-md bg-emerald-500 px-3 text-xs font-semibold text-white transition hover:bg-emerald-600"
+                            onClick={() => handleRenew(member)}
+                            disabled={Boolean(renewingMemberId)}
+                            className="h-9 rounded-md bg-emerald-500 px-3 text-xs font-semibold text-white transition hover:bg-emerald-600 disabled:cursor-wait disabled:opacity-60"
                           >
-                            Renovar
+                            {renewingMemberId === member.memberId ? "Guardando..." : "Renovar"}
                           </button>
                           <button
                             type="button"
@@ -490,21 +603,33 @@ function ClientPaymentsTable({ members, plans, currency, onCancel, onRenew, onTo
 
 function ExpenseForm({ onCancel, onSubmit }) {
   const [form, setForm] = useState(initialExpenseForm);
+  const [isSaving, setIsSaving] = useState(false);
+  // Mismo id en los reintentos de este gasto: el servidor devuelve el ya guardado en vez de duplicarlo.
+  const expenseId = useRef(crypto.randomUUID());
 
-  function handleSubmit(event) {
+  async function handleSubmit(event) {
     event.preventDefault();
     const amount = Number(form.amount);
 
-    if (!form.description.trim() || amount <= 0) {
+    if (isSaving || !form.description.trim() || amount <= 0) {
       return;
     }
 
-    onSubmit({
-      ...form,
-      amount,
-      description: form.description.trim(),
-      provider: form.provider.trim(),
-    });
+    setIsSaving(true);
+    try {
+      const result = await onSubmit({
+        ...form,
+        expenseId: expenseId.current,
+        amount,
+        description: form.description.trim(),
+        provider: form.provider.trim(),
+      });
+      if (result?.ok) {
+        expenseId.current = crypto.randomUUID();
+      }
+    } finally {
+      setIsSaving(false);
+    }
   }
 
   return (
@@ -564,6 +689,7 @@ function ExpenseForm({ onCancel, onSubmit }) {
             className={inputClass}
             type="date"
             value={form.expenseDate}
+            max={todayIso()}
             onChange={(event) => setForm((current) => ({ ...current, expenseDate: event.target.value }))}
             required
           />
@@ -593,8 +719,12 @@ function ExpenseForm({ onCancel, onSubmit }) {
         </label>
 
         <div className="flex items-end">
-          <button type="submit" className="h-10 w-full rounded-xl bg-emerald-500 px-5 text-sm font-semibold text-white shadow-md shadow-emerald-500/20 hover:bg-emerald-600">
-            Guardar gasto
+          <button
+            type="submit"
+            disabled={isSaving}
+            className="h-10 w-full rounded-xl bg-emerald-500 px-5 text-sm font-semibold text-white shadow-md shadow-emerald-500/20 hover:bg-emerald-600 disabled:cursor-wait disabled:opacity-60"
+          >
+            {isSaving ? "Guardando..." : "Guardar gasto"}
           </button>
         </div>
       </div>
@@ -619,24 +749,73 @@ function ChartRangeButton({ active, onClick, children }) {
   );
 }
 
+function TooltipRow({ label, swatch, valueClass, children }) {
+  return (
+    <div className="flex items-center justify-between gap-3">
+      <dt className="inline-flex items-center gap-1.5 text-gray-500 dark:text-gray-400">
+        <span className={`h-2 w-2 shrink-0 rounded-sm ${swatch}`} />
+        {label}
+      </dt>
+      <dd className={`font-semibold tabular-nums ${valueClass}`}>{children}</dd>
+    </div>
+  );
+}
+
 export default function FinancialDashboard({
   summary,
   currency = "USD",
   memberCount = 0,
   members = [],
   plans = [],
+  attendanceLogs = [],
   isLoading = false,
   onRegisterExpense,
   onRenewMembership,
   onToggleSuspend,
+  onCollectReceivable,
+  onVoidPayment,
+  onVoidExpense,
   initialAction = null,
   initialPaymentQuery = "",
   onInitialActionConsumed,
 }) {
   const [activeAction, setActiveAction] = useState(initialAction);
   const [notice, setNotice] = useState("");
+  // Id del pago, gasto o cuenta por cobrar que se esta corrigiendo, para bloquear el doble clic.
+  const [correctingId, setCorrectingId] = useState(null);
+
+  async function runCorrection(id, action, successMessage) {
+    if (correctingId) return;
+    setCorrectingId(id);
+    try {
+      const result = await action();
+      if (result?.ok) showNotice(result.message || successMessage);
+    } finally {
+      setCorrectingId(null);
+    }
+  }
+
+  function collectReceivable(receivable) {
+    void runCorrection(receivable.receivableId, () => onCollectReceivable(receivable), "Pago cobrado.");
+  }
+
+  function voidPayment(payment, label = "este pago") {
+    const confirmed = window.confirm(
+      `¿Anular ${label} de ${payment.memberName}? Deja de contar como ingreso. Si fue una renovacion, la mensualidad vuelve a sus fechas anteriores.`,
+    );
+    if (!confirmed) return;
+    void runCorrection(payment.id, () => onVoidPayment(payment.id), "Pago anulado.");
+  }
+
+  function voidExpense(expense) {
+    if (!window.confirm(`¿Anular el gasto "${expense.description || expense.category}"? Deja de contar en los totales.`)) return;
+    void runCorrection(expense.expenseId, () => onVoidExpense(expense.expenseId), "Gasto anulado.");
+  }
   // "recent" = la ventana movil de 6 meses de siempre; un numero = ese año completo.
   const [chartRange, setChartRange] = useState("recent");
+  // Indice de la columna del grafico bajo el cursor, o null. Es el indice y no el mes
+  // porque al cambiar de rango los meses se repiten entre años.
+  const [hoveredMonth, setHoveredMonth] = useState(null);
 
   useEffect(() => {
     if (initialAction) {
@@ -665,18 +844,175 @@ export default function FinancialDashboard({
     return { receivable, profit, delta, deltaPercentage };
   }, [data]);
 
+  // "analysis" es lo que era la pestana Analitica: la ven los mismos roles y sale de los mismos pagos.
+  const [financeTab, setFinanceTab] = useState("overview"); // "overview" | "payments" | "expenses" | "analysis"
+  const [paymentMemberFilter, setPaymentMemberFilter] = useState("");
+  const [paymentDateFilter, setPaymentDateFilter] = useState("");
+  const [paymentAmountFilter, setPaymentAmountFilter] = useState("");
+  const [paymentPage, setPaymentPage] = useState(1);
+
+  const paidPayments = useMemo(() => {
+    return (data.recentPayments || []).filter((payment) => payment.status !== "Pending");
+  }, [data.recentPayments]);
+
+  const filteredPayments = useMemo(() => {
+    let list = paidPayments;
+
+    if (paymentMemberFilter.trim()) {
+      const q = paymentMemberFilter.trim().toLowerCase();
+      list = list.filter((p) => (p.memberName || "").toLowerCase().includes(q));
+    }
+
+    if (paymentDateFilter) {
+      // El dia del gimnasio en el que se pago. Antes probaba primero el dia UTC del texto, asi que un
+      // pago de las 19:41 del 19 tambien salia al filtrar por el 20.
+      list = list.filter((p) => {
+        const raw = p.paidAt || p.createdAt;
+        return Boolean(raw) && gymDateOf(raw) === paymentDateFilter;
+      });
+    }
+
+    if (paymentAmountFilter.trim()) {
+      const q = paymentAmountFilter.trim();
+      const num = parseFloat(q);
+      list = list.filter((p) => {
+        if (!isNaN(num) && Number(p.amount) === num) return true;
+        return String(p.amount ?? "").includes(q);
+      });
+    }
+
+    return list;
+  }, [paidPayments, paymentMemberFilter, paymentDateFilter, paymentAmountFilter]);
+
+  const PAYMENTS_PER_PAGE = 10;
+  const totalPaymentPages = Math.max(1, Math.ceil(filteredPayments.length / PAYMENTS_PER_PAGE));
+  const currentPaymentPage = Math.min(Math.max(1, paymentPage), totalPaymentPages);
+  const paymentStartIndex = (currentPaymentPage - 1) * PAYMENTS_PER_PAGE;
+  const paginatedPayments = filteredPayments.slice(paymentStartIndex, paymentStartIndex + PAYMENTS_PER_PAGE);
+
+  const hasActiveFilters = Boolean(paymentMemberFilter || paymentDateFilter || paymentAmountFilter);
+
+  const handleMemberFilterChange = (val) => {
+    setPaymentMemberFilter(val);
+    setPaymentPage(1);
+  };
+
+  const handleDateFilterChange = (val) => {
+    setPaymentDateFilter(val);
+    setPaymentPage(1);
+  };
+
+  const handleAmountFilterChange = (val) => {
+    setPaymentAmountFilter(val);
+    setPaymentPage(1);
+  };
+
+  const handleClearFilters = () => {
+    setPaymentMemberFilter("");
+    setPaymentDateFilter("");
+    setPaymentAmountFilter("");
+    setPaymentPage(1);
+  };
+
+  // ---- Filtros y paginación para la pestaña de Gastos ----
+  const [expenseSearchFilter, setExpenseSearchFilter] = useState("");
+  const [expenseDateFilter, setExpenseDateFilter] = useState("");
+  const [expenseAmountFilter, setExpenseAmountFilter] = useState("");
+  const [expensePage, setExpensePage] = useState(1);
+
+  const recentExpenses = data.recentExpenses || [];
+
+  const filteredExpenses = useMemo(() => {
+    let list = recentExpenses;
+
+    if (expenseSearchFilter.trim()) {
+      const q = expenseSearchFilter.trim().toLowerCase();
+      list = list.filter((e) =>
+        (e.category && e.category.toLowerCase().includes(q)) ||
+        (e.description && e.description.toLowerCase().includes(q)) ||
+        (e.provider && e.provider.toLowerCase().includes(q)) ||
+        (e.paymentMethod && e.paymentMethod.toLowerCase().includes(q))
+      );
+    }
+
+    if (expenseDateFilter) {
+      list = list.filter((e) => {
+        const raw = e.expenseDate || e.createdAt;
+        if (!raw) return false;
+        if (raw.slice(0, 10) === expenseDateFilter) return true;
+        try {
+          const d = new Date(raw);
+          if (isNaN(d.getTime())) return false;
+          const localIso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+          return localIso === expenseDateFilter;
+        } catch {
+          return false;
+        }
+      });
+    }
+
+    if (expenseAmountFilter.trim()) {
+      const q = expenseAmountFilter.trim();
+      const num = parseFloat(q);
+      list = list.filter((e) => {
+        if (!isNaN(num) && Number(e.amount) === num) return true;
+        return String(e.amount ?? "").includes(q);
+      });
+    }
+
+    return list;
+  }, [recentExpenses, expenseSearchFilter, expenseDateFilter, expenseAmountFilter]);
+
+  const EXPENSES_PER_PAGE = 10;
+  const totalExpensePages = Math.max(1, Math.ceil(filteredExpenses.length / EXPENSES_PER_PAGE));
+  const currentExpensePage = Math.min(Math.max(1, expensePage), totalExpensePages);
+  const expenseStartIndex = (currentExpensePage - 1) * EXPENSES_PER_PAGE;
+  const paginatedExpenses = filteredExpenses.slice(expenseStartIndex, expenseStartIndex + EXPENSES_PER_PAGE);
+
+  const hasActiveExpenseFilters = Boolean(expenseSearchFilter || expenseDateFilter || expenseAmountFilter);
+
+  const handleExpenseSearchFilterChange = (val) => {
+    setExpenseSearchFilter(val);
+    setExpensePage(1);
+  };
+
+  const handleExpenseDateFilterChange = (val) => {
+    setExpenseDateFilter(val);
+    setExpensePage(1);
+  };
+
+  const handleExpenseAmountFilterChange = (val) => {
+    setExpenseAmountFilter(val);
+    setExpensePage(1);
+  };
+
+  const handleClearExpenseFilters = () => {
+    setExpenseSearchFilter("");
+    setExpenseDateFilter("");
+    setExpenseAmountFilter("");
+    setExpensePage(1);
+  };
+
   const monthlyHistory = data.monthlyHistory || [];
 
-  // Un año solo se ofrece si tiene algun movimiento registrado: un boton que abre
-  // un grafico en blanco no le dice nada a nadie.
+  // Todos los años que cubre la historia, tengan movimiento o no. El backend la emite
+  // desde el año en que se adquirio la cuenta hasta el mes actual, asi que esto es
+  // exactamente "desde que existe el gimnasio hasta hoy". Antes se ofrecian solo los años
+  // con movimiento, lo que dejaba fuera un año en el que no se registro nada — y ese vacio
+  // tambien es informacion. Se rellena el rango por si la serie llegara con huecos.
   const availableYears = useMemo(() => {
-    const years = new Set();
-    monthlyHistory.forEach((point) => {
-      if (point.revenue > 0 || point.expenses > 0) {
-        years.add(point.year);
-      }
-    });
-    return [...years].sort((a, b) => b - a);
+    const years = monthlyHistory.map((point) => point.year);
+    if (years.length === 0) {
+      return [];
+    }
+
+    const oldest = Math.min(...years);
+    const newest = Math.max(...years);
+    const range = [];
+    for (let year = newest; year >= oldest; year -= 1) {
+      range.push(year);
+    }
+    return range;
   }, [monthlyHistory]);
 
   // Si el año seleccionado deja de existir (un refresco que ya no lo trae), vuelve
@@ -701,19 +1037,30 @@ export default function FinancialDashboard({
     const currentYear = now.getFullYear();
     const currentMonthNumber = now.getMonth() + 1;
 
-    return monthlyHistory
-      .filter((point) => point.year === chartRange)
-      .map((point) => {
-        const isCurrent = point.year === currentYear && point.monthNumber === currentMonthNumber;
-        return {
-          month: point.month,
-          revenue: point.revenue,
-          expenses: point.expenses || 0,
-          // El mes en curso usa el conteo vivo de miembros, igual que la vista de 6 meses.
-          users: isCurrent ? memberCount : point.users || 0,
-          isCurrent,
-        };
+    const pointsByMonth = new Map(
+      monthlyHistory.filter((point) => point.year === chartRange).map((point) => [point.monthNumber, point]),
+    );
+
+    // Un año pasado se dibuja completo y el actual se corta en el mes en curso. Los meses sin
+    // registro se rellenan en cero en vez de desaparecer: asi un año sin movimiento se ve como
+    // lo que es (un año plano) y no como un grafico roto, y Ene-Dic queda alineado al comparar
+    // un año con otro.
+    const lastMonth = chartRange === currentYear ? currentMonthNumber : 12;
+    const months = [];
+    for (let monthNumber = 1; monthNumber <= lastMonth; monthNumber += 1) {
+      const point = pointsByMonth.get(monthNumber);
+      const isCurrent = chartRange === currentYear && monthNumber === currentMonthNumber;
+      months.push({
+        month: point?.month || MONTH_ABBREVIATIONS[monthNumber - 1],
+        revenue: point?.revenue || 0,
+        expenses: point?.expenses || 0,
+        // El mes en curso usa el conteo vivo de miembros, igual que la vista de 6 meses.
+        users: isCurrent ? memberCount : point?.users || 0,
+        isCurrent,
       });
+    }
+
+    return months;
   }, [chartRange, data.monthlyRevenue, monthlyHistory, memberCount]);
 
   const categoryExpenseTotals = useMemo(() => {
@@ -758,6 +1105,13 @@ export default function FinancialDashboard({
     );
   }
 
+  // Un año completo son 12 columnas donde antes habia 6: con la separacion de siempre las
+  // barras quedan como hilos. Las dos filas (barras y etiquetas) tienen que usar la misma,
+  // o los meses dejan de alinearse con sus barras.
+  const columnGapClass = chartData.length > 8 ? "gap-1.5" : "gap-3";
+  // Ahora que se puede elegir un año sin registros, ese caso hay que decirlo: maxMoney cae
+  // a su tope minimo de 1 y el pie anunciaba "hasta $ 1", que no significa nada.
+  const hasMovement = chartData.some((item) => item.revenue > 0 || item.expenses > 0);
   const maxMoney = Math.max(...chartData.flatMap((item) => [item.revenue, item.expenses]), 1);
   const maxUsers = Math.max(...chartData.map((item) => item.users), 1);
   const chartWidth = Math.max(chartData.length * 100, 100);
@@ -768,6 +1122,28 @@ export default function FinancialDashboard({
       return `${x},${y}`;
     })
     .join(" ");
+
+  // El indice se valida contra los datos actuales: al cambiar de rango el grafico puede
+  // tener menos columnas que cuando se guardo el hover.
+  const hoveredPoint = hoveredMonth !== null ? chartData[hoveredMonth] : null;
+  const hoveredTooltip = hoveredPoint
+    ? {
+        item: hoveredPoint,
+        profit: hoveredPoint.revenue - hoveredPoint.expenses,
+        // Centro de la columna, en porcentaje del area de barras. El clamp lo mantiene
+        // dentro de la tarjeta: el globo se centra sobre la columna mientras quepa y se
+        // apoya en el borde cuando no. Con 12 columnas no basta con tratar la primera y la
+        // ultima, porque las tres de cada extremo se salen. HALF_TOOLTIP_PX es la mitad del
+        // ancho del globo (w-52 = 208px).
+        left: ((hoveredMonth + 0.5) / chartData.length) * 100,
+        // Flota justo encima de la barra mas alta. El tope de 46% deja sitio para el alto
+        // del globo, para que nunca se salga por arriba cuando esa barra ocupa todo el area.
+        bottom: Math.min(
+          (Math.max(hoveredPoint.revenue, hoveredPoint.expenses) / maxMoney) * 100 + 3,
+          46,
+        ),
+      }
+    : null;
 
   function finishAction(message) {
     setActiveAction(null);
@@ -842,7 +1218,7 @@ export default function FinancialDashboard({
     const url = URL.createObjectURL(new Blob([`\uFEFF${csv}`], { type: "text/csv;charset=utf-8" }));
     const link = document.createElement("a");
     link.href = url;
-    link.download = `reporte-financiero-${new Date().toISOString().slice(0, 10)}.csv`;
+    link.download = `reporte-financiero-${todayIso()}.csv`;
     link.click();
     URL.revokeObjectURL(url);
     finishAction("Reporte financiero descargado.");
@@ -864,7 +1240,82 @@ export default function FinancialDashboard({
         </div>
       ) : null}
 
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      {/* Selector de sub-pestañas internas de Finanzas */}
+      <div className="border-b border-gray-200 dark:border-gray-700">
+        <nav className="-mb-px flex space-x-6" aria-label="Secciones de finanzas">
+          <button
+            type="button"
+            onClick={() => setFinanceTab("overview")}
+            className={`flex items-center gap-2 border-b-2 py-3 text-sm font-semibold transition ${
+              financeTab === "overview"
+                ? "border-emerald-500 text-emerald-600 dark:border-emerald-400 dark:text-emerald-400"
+                : "border-transparent text-gray-500 hover:border-gray-300 hover:text-gray-700 dark:text-gray-400 dark:hover:border-gray-600 dark:hover:text-gray-200"
+            }`}
+          >
+            <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+              <path d="M4 19V9M10 19V5M16 19v-7M22 19V3" strokeLinecap="round" />
+            </svg>
+            Resumen general
+          </button>
+          <button
+            type="button"
+            onClick={() => setFinanceTab("payments")}
+            className={`flex items-center gap-2 border-b-2 py-3 text-sm font-semibold transition ${
+              financeTab === "payments"
+                ? "border-emerald-500 text-emerald-600 dark:border-emerald-400 dark:text-emerald-400"
+                : "border-transparent text-gray-500 hover:border-gray-300 hover:text-gray-700 dark:text-gray-400 dark:hover:border-gray-600 dark:hover:text-gray-200"
+            }`}
+          >
+            <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+              <rect x="2" y="5" width="20" height="14" rx="2" strokeLinecap="round" strokeLinejoin="round" />
+              <line x1="2" y1="10" x2="22" y2="10" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+            Historial de pagos
+            <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-medium text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
+              {paidPayments.length}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setFinanceTab("expenses")}
+            className={`flex items-center gap-2 border-b-2 py-3 text-sm font-semibold transition ${
+              financeTab === "expenses"
+                ? "border-rose-500 text-rose-600 dark:border-rose-400 dark:text-rose-400"
+                : "border-transparent text-gray-500 hover:border-gray-300 hover:text-gray-700 dark:text-gray-400 dark:hover:border-gray-600 dark:hover:text-gray-200"
+            }`}
+          >
+            <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+              <path d="M3 7l6 6 4-4 8 8" strokeLinecap="round" strokeLinejoin="round" />
+              <path d="M21 11v6h-6" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+            Historial de gastos
+            <span className="rounded-full bg-rose-100 px-2 py-0.5 text-xs font-medium text-rose-800 dark:bg-rose-950/60 dark:text-rose-300">
+              {recentExpenses.length}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setFinanceTab("analysis")}
+            className={`flex items-center gap-2 border-b-2 py-3 text-sm font-semibold transition ${
+              financeTab === "analysis"
+                ? "border-violet-500 text-violet-600 dark:border-violet-400 dark:text-violet-400"
+                : "border-transparent text-gray-500 hover:border-gray-300 hover:text-gray-700 dark:text-gray-400 dark:hover:border-gray-600 dark:hover:text-gray-200"
+            }`}
+          >
+            <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+              <path d="M4 19V9M10 19V5M16 19v-7M22 19V3" strokeLinecap="round" />
+              <path d="m3 7 5-4 5 4 7-5" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+            Analisis
+          </button>
+        </nav>
+      </div>
+
+      {financeTab === "analysis" ? (
+        <AnalyticsDashboard members={members} financialSummary={summary} attendanceLogs={attendanceLogs} plans={plans} />
+      ) : financeTab === "overview" ? (
+        <>
+        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <MetricCard
           label="Ingresos"
           icon="income"
@@ -890,7 +1341,7 @@ export default function FinancialDashboard({
           label="Cartera pendiente"
           icon="receivable"
           value={formatCurrency(totals.receivable, currency)}
-          detail={`${data.accountsReceivable.length} clientes con saldo pendiente`}
+          detail={`${data.accountsReceivable.length} miembros con saldo pendiente`}
           tone={totals.receivable > 0 ? "warning" : "positive"}
         />
       </div>
@@ -899,10 +1350,10 @@ export default function FinancialDashboard({
         <div className="rounded-lg border border-gray-200 bg-white p-4 dark:border-gray-700 dark:bg-gray-800">
           <div className="flex items-start justify-between gap-4">
             <div>
-              <h2 className="text-base font-semibold text-gray-950 dark:text-white">Ingresos, gastos y usuarios</h2>
+              <h2 className="text-base font-semibold text-gray-950 dark:text-white">Ingresos, gastos y miembros</h2>
               <p className="text-sm text-gray-500 dark:text-gray-400">
                 {chartRange === "recent"
-                  ? "Relacion mensual entre el movimiento financiero y los usuarios registrados."
+                  ? "Relacion mensual entre el movimiento financiero y los miembros registrados."
                   : `Movimiento mensual registrado durante ${chartRange}.`}
               </p>
             </div>
@@ -940,32 +1391,78 @@ export default function FinancialDashboard({
             </span>
             <span className="inline-flex items-center gap-2">
               <span className="h-0.5 w-5 bg-indigo-500" />
-              Usuarios
+              Miembros
             </span>
           </div>
 
           <div className="relative mt-5 h-72 border-b border-gray-200 px-2 dark:border-gray-700">
-            <div className="absolute inset-x-2 bottom-8 top-0 flex items-end gap-3">
-              {chartData.map((item) => {
+            <div className={`absolute inset-x-2 bottom-8 top-0 flex items-end ${columnGapClass}`}>
+              {chartData.map((item, index) => {
                 const revenueHeight = Math.max((item.revenue / maxMoney) * 100, 3);
                 const expenseHeight = Math.max((item.expenses / maxMoney) * 100, 3);
 
                 return (
-                  <div key={item.month} className="flex h-full min-w-0 flex-1 items-end justify-center gap-1">
+                  // La columna entera es la zona sensible, no solo las barras: apuntar a
+                  // una barra de 3% de alto seria imposible en un mes sin movimiento.
+                  <div
+                    key={item.month}
+                    className="group flex h-full min-w-0 flex-1 items-end justify-center gap-1"
+                    onMouseEnter={() => setHoveredMonth(index)}
+                    onMouseLeave={() => setHoveredMonth((current) => (current === index ? null : current))}
+                  >
                     <div
-                      className="w-1/3 rounded-t-md bg-gradient-to-t from-emerald-600 to-emerald-400 transition-all"
+                      className="w-1/3 rounded-t-md bg-gradient-to-t from-emerald-600 to-emerald-400 transition duration-200 ease-out group-hover:-translate-y-1.5 group-hover:shadow-lg group-hover:shadow-emerald-500/30"
                       style={{ height: `${revenueHeight}%` }}
-                      title={`${item.month} - Ingresos: ${formatCurrency(item.revenue, currency)}`}
                     />
                     <div
-                      className="w-1/3 rounded-t-md bg-gradient-to-t from-rose-600 to-rose-400 transition-all"
+                      className="w-1/3 rounded-t-md bg-gradient-to-t from-rose-600 to-rose-400 transition duration-200 ease-out group-hover:-translate-y-1.5 group-hover:shadow-lg group-hover:shadow-rose-500/30"
                       style={{ height: `${expenseHeight}%` }}
-                      title={`${item.month} - Gastos: ${formatCurrency(item.expenses, currency)}`}
                     />
                   </div>
                 );
               })}
             </div>
+
+            {hoveredTooltip ? (
+              // Mismo marco que las barras (inset-x-2 bottom-8 top-0), asi los porcentajes
+              // de posicion se leen contra el area del grafico y no contra la tarjeta.
+              <div className="pointer-events-none absolute inset-x-2 bottom-8 top-0 z-10">
+                <div
+                  className="absolute w-52 rounded-lg border border-gray-200 bg-white/95 p-3 shadow-xl backdrop-blur-sm dark:border-gray-600 dark:bg-gray-900/95"
+                  style={{
+                    left: `clamp(${HALF_TOOLTIP_PX}px, ${hoveredTooltip.left}%, calc(100% - ${HALF_TOOLTIP_PX}px))`,
+                    bottom: `${hoveredTooltip.bottom}%`,
+                    transform: "translateX(-50%)",
+                  }}
+                >
+                  <p className="text-xs font-semibold text-gray-950 dark:text-white">{hoveredTooltip.item.month}</p>
+                  <dl className="mt-2 space-y-1.5 text-[11px]">
+                    <TooltipRow label="Ingresos" swatch="bg-emerald-500" valueClass="text-emerald-600 dark:text-emerald-400">
+                      {formatCurrency(hoveredTooltip.item.revenue, currency)}
+                    </TooltipRow>
+                    <TooltipRow label="Gastos" swatch="bg-rose-500" valueClass="text-rose-600 dark:text-rose-400">
+                      {formatCurrency(hoveredTooltip.item.expenses, currency)}
+                    </TooltipRow>
+                    <div className="border-t border-gray-200 pt-1.5 dark:border-gray-700">
+                      <TooltipRow
+                        label="Utilidad neta"
+                        swatch={hoveredTooltip.profit >= 0 ? "bg-sky-500" : "bg-rose-500"}
+                        valueClass={
+                          hoveredTooltip.profit >= 0
+                            ? "text-sky-600 dark:text-sky-300"
+                            : "text-rose-600 dark:text-rose-400"
+                        }
+                      >
+                        {formatCurrency(hoveredTooltip.profit, currency)}
+                      </TooltipRow>
+                      <TooltipRow label="Miembros" swatch="bg-indigo-500" valueClass="text-indigo-600 dark:text-indigo-300">
+                        {hoveredTooltip.item.users}
+                      </TooltipRow>
+                    </div>
+                  </dl>
+                </div>
+              </div>
+            ) : null}
 
             <svg
               className="pointer-events-none absolute inset-x-2 bottom-8 top-0 h-[calc(100%-2rem)] w-[calc(100%-1rem)] overflow-visible text-indigo-600 dark:text-indigo-300"
@@ -973,11 +1470,26 @@ export default function FinancialDashboard({
               preserveAspectRatio="none"
               aria-hidden="true"
             >
+              {/* La linea de usuarios cruza por encima de barras verdes y rojas, donde el
+                  azul se pierde. Se dibuja dos veces: primero un trazo grueso del color
+                  del fondo de la tarjeta (blanco, o gray-800 en oscuro) que hace de
+                  contorno, y encima el trazo azul. */}
+              <polyline
+                points={chartLinePoints}
+                fill="none"
+                strokeWidth="7"
+                strokeLinejoin="round"
+                strokeLinecap="round"
+                vectorEffect="non-scaling-stroke"
+                className="stroke-white dark:stroke-gray-800"
+              />
               <polyline
                 points={chartLinePoints}
                 fill="none"
                 stroke="currentColor"
                 strokeWidth="3"
+                strokeLinejoin="round"
+                strokeLinecap="round"
                 vectorEffect="non-scaling-stroke"
               />
               {chartData.map((item, index) => {
@@ -986,13 +1498,27 @@ export default function FinancialDashboard({
 
                 return (
                   <g key={`${item.month}-users`}>
-                    <circle cx={x} cy={y} r="5" fill="currentColor" vectorEffect="non-scaling-stroke" />
+                    <circle
+                      cx={x}
+                      cy={y}
+                      r="5"
+                      fill="currentColor"
+                      strokeWidth="2"
+                      vectorEffect="non-scaling-stroke"
+                      className="stroke-white dark:stroke-gray-800"
+                    />
+                    {/* paintOrder="stroke" pinta el contorno debajo del relleno, asi el
+                        numero azul conserva su forma y solo gana el halo alrededor. */}
                     <text
                       x={x}
-                      y={Math.max(y - 10, 16)}
+                      y={Math.max(y - 12, 16)}
                       textAnchor="middle"
                       fill="currentColor"
-                      className="text-[11px] font-semibold"
+                      strokeWidth="3"
+                      strokeLinejoin="round"
+                      paintOrder="stroke"
+                      vectorEffect="non-scaling-stroke"
+                      className="stroke-white text-[11px] font-semibold dark:stroke-gray-800"
                     >
                       {item.users}
                     </text>
@@ -1001,7 +1527,7 @@ export default function FinancialDashboard({
               })}
             </svg>
 
-            <div className="absolute inset-x-2 bottom-0 flex gap-3">
+            <div className={`absolute inset-x-2 bottom-0 flex ${columnGapClass}`}>
               {chartData.map((item) => (
                 <div
                   key={`${item.month}-label`}
@@ -1016,8 +1542,12 @@ export default function FinancialDashboard({
           </div>
 
           <div className="mt-3 flex justify-between text-xs text-gray-500 dark:text-gray-400">
-            <span>Escala monetaria: hasta {formatCompactCurrency(maxMoney, currency)}</span>
-            <span>Usuarios: hasta {maxUsers}</span>
+            <span>
+              {hasMovement
+                ? `Escala monetaria: hasta ${formatCompactCurrency(maxMoney, currency)}`
+                : "Sin ingresos ni gastos registrados en este periodo"}
+            </span>
+            <span>Miembros: hasta {maxUsers}</span>
           </div>
         </div>
 
@@ -1125,9 +1655,10 @@ export default function FinancialDashboard({
           currency={currency}
           initialNameQuery={initialPaymentQuery}
           onCancel={() => setActiveAction(null)}
-          onRenew={(memberId, method, startDate, planName) => {
-            onRenewMembership(memberId, method, startDate, planName);
-            showNotice("Membresia renovada y pago registrado.");
+          onRenew={async (memberId, method, startDate, planName, paymentId) => {
+            const result = await onRenewMembership(memberId, method, startDate, planName, paymentId);
+            if (result?.ok) showNotice(result.message || "Membresia renovada y pago registrado.");
+            return result;
           }}
           onToggleSuspend={(memberId) => {
             onToggleSuspend(memberId);
@@ -1140,15 +1671,176 @@ export default function FinancialDashboard({
         <ExpenseForm
           key="expense-form"
           onCancel={() => setActiveAction(null)}
-          onSubmit={(expense) => {
-            onRegisterExpense(expense);
-            finishAction("Gasto registrado y utilidad actualizada.");
+          onSubmit={async (expense) => {
+            const result = await onRegisterExpense(expense);
+            if (result?.ok) finishAction("Gasto registrado y utilidad actualizada.");
+            return result;
           }}
         />
       ) : null}
 
-      <div className="grid gap-6 xl:grid-cols-[minmax(0,0.7fr)_minmax(0,1.15fr)_minmax(0,1.15fr)]">
-        <div className="overflow-hidden rounded-lg border border-gray-200 bg-white dark:border-gray-700 dark:bg-gray-800">
+      {/* Los pesos salen de los tres anchos naturales medidos en el navegador, no a ojo:
+          Pagos 384px, Gastos 473px, Cartera 325px (1182px en total). Con el reparto anterior
+          (1 / 1.15 / 0.85) Gastos era la unica que no llegaba a lo suyo — a 1580px de ventana
+          tenia 452px y necesitaba 473 — mientras las otras dos sobraban unos pocos pixeles.
+          Lo que le falta a Gastos sale sobre todo del hueco entre tarjetas, no de las vecinas:
+          `gap-x-5` en vez de `gap-6` devuelve 8px al contenido y no se nota. El resto sale de
+          Pagos y de Cartera, en ese orden de preferencia inversa a lo que cuesta quedarse corto:
+          en una tabla el scroll horizontal ESCONDE la columna Fecha, mientras que Cartera es una
+          lista de div y como mucho parte el subtitulo en dos lineas sin ocultar nada.
+          El eje vertical se queda en 6 para no cambiar el apilado en movil. */}
+      <div className="grid gap-y-6 gap-x-5 xl:grid-cols-[minmax(0,0.99fr)_minmax(0,1.2fr)_minmax(0,0.81fr)]">
+        <div
+          className={`overflow-hidden rounded-lg border border-gray-200 bg-white dark:border-gray-700 dark:bg-gray-800 ${dataCardAccent.emerald} ${leftLine.emerald}`}
+        >
+          <div className="flex items-center justify-between border-b border-gray-200 px-4 py-3 dark:border-gray-700">
+            <div>
+              <h2 className="text-base font-semibold text-gray-950 dark:text-white">Pagos recientes</h2>
+              <p className="text-xs text-gray-500 dark:text-gray-400">Últimos 5 registros</p>
+            </div>
+            {paidPayments.length > 5 ? (
+              <button
+                type="button"
+                onClick={() => setFinanceTab("payments")}
+                className="text-xs font-semibold text-emerald-600 transition hover:text-emerald-700 dark:text-emerald-400 dark:hover:text-emerald-300"
+              >
+                Ver todos ({paidPayments.length}) →
+              </button>
+            ) : null}
+          </div>
+          <div className="overflow-x-auto">
+            <table className="min-w-full divide-y divide-gray-200 text-sm dark:divide-gray-700">
+              <thead className="bg-transparent text-left text-xs font-semibold uppercase tracking-wide text-gray-600 dark:text-gray-300">
+                <tr>
+                  <th className="px-4 py-3">Miembro</th>
+                  <th className="px-4 py-3">Monto</th>
+                  <th className="px-4 py-3">Estado</th>
+                  <th className="px-4 py-3">Fecha</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100 dark:divide-gray-700">
+                {paidPayments.slice(0, 5).map((payment) => (
+                  <tr
+                    key={payment.paymentId}
+                    className={`transition-colors ${paymentRowHover[payment.status] || paymentRowHover.Pending}`}
+                  >
+                    <td className="px-4 py-3">
+                      <p className="font-medium text-gray-950 dark:text-white">{payment.memberName}</p>
+                      <p className="text-xs text-gray-500 dark:text-gray-400">{payment.planName}</p>
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-3 text-gray-700 dark:text-gray-300">
+                      {formatCurrency(payment.amount, payment.currency || currency)}
+                    </td>
+                    <td className="px-4 py-3">
+                      <PaymentStatusBadge status={payment.status} />
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-3 text-gray-700 dark:text-gray-300">
+                      {formatDateSimple(payment.paidAt || payment.createdAt)}
+                    </td>
+                  </tr>
+                ))}
+                {paidPayments.length === 0 ? (
+                  <tr>
+                    <td colSpan={4} className="px-4 py-6 text-center text-xs text-gray-500 dark:text-gray-400">
+                      No hay pagos registrados.
+                    </td>
+                  </tr>
+                ) : null}
+              </tbody>
+            </table>
+          </div>
+          {paidPayments.length > 5 ? (
+            <div className="border-t border-gray-100 bg-gray-50/50 px-4 py-2.5 text-center text-xs dark:border-gray-700 dark:bg-gray-800/50">
+              <button
+                type="button"
+                onClick={() => setFinanceTab("payments")}
+                className="font-medium text-emerald-600 transition hover:text-emerald-700 dark:text-emerald-400"
+              >
+                Ver historial completo ({paidPayments.length} pagos) →
+              </button>
+            </div>
+          ) : null}
+        </div>
+
+        <div
+          className={`overflow-hidden rounded-lg border border-gray-200 bg-white dark:border-gray-700 dark:bg-gray-800 ${dataCardAccent.rose}`}
+        >
+          <div
+            className={`flex items-center justify-between border-b border-gray-200 ${leftLine.rose} px-4 py-3 dark:border-gray-700`}
+          >
+            <div>
+              <h2 className="text-base font-semibold text-gray-950 dark:text-white">Gastos recientes</h2>
+              <p className="text-xs text-gray-500 dark:text-gray-400">Últimos 5 registros</p>
+            </div>
+            {recentExpenses.length > 5 ? (
+              <button
+                type="button"
+                onClick={() => setFinanceTab("expenses")}
+                className="text-xs font-semibold text-rose-600 transition hover:text-rose-700 dark:text-rose-400 dark:hover:text-rose-300"
+              >
+                Ver todos ({recentExpenses.length}) →
+              </button>
+            ) : null}
+          </div>
+          <div className="overflow-x-auto">
+            <table className="min-w-full divide-y divide-gray-200 text-sm dark:divide-gray-700">
+              <thead className="bg-transparent text-left text-xs font-semibold uppercase tracking-wide text-gray-600 dark:text-gray-300">
+                <tr>
+                  <th className={`${leftLine.rose} px-4 py-3`}>Concepto</th>
+                  <th className="px-4 py-3">Monto</th>
+                  <th className="px-4 py-3">Pago</th>
+                  <th className="px-4 py-3">Fecha</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100 dark:divide-gray-700">
+                {recentExpenses.slice(0, 5).map((expense) => {
+                  const rowStyle = getExpenseRowStyle(expense.category);
+
+                  return (
+                  <tr key={expense.expenseId} className={`transition-colors ${rowStyle.hover}`}>
+                    <td className={`border-l-4 ${rowStyle.accent} px-4 py-3`}>
+                      <p className="font-medium text-gray-950 dark:text-white">{expense.category}</p>
+                      <p className="text-xs text-gray-500 dark:text-gray-400">{expense.description}</p>
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-3 text-gray-700 dark:text-gray-300">
+                      {formatCurrency(expense.amount, currency)}
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-3 text-gray-700 dark:text-gray-300">
+                      <p>{expense.paymentMethod || "-"}</p>
+                      <p className="text-xs text-gray-500 dark:text-gray-400">{expense.provider || "Sin proveedor"}</p>
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-3 text-gray-700 dark:text-gray-300">
+                      {expense.expenseDate ? formatDateSimple(expense.expenseDate, true) : formatDateSimple(expense.createdAt)}
+                    </td>
+                  </tr>
+                  );
+                })}
+                {recentExpenses.length === 0 ? (
+                  <tr>
+                    <td colSpan={4} className="px-4 py-6 text-center text-xs text-gray-500 dark:text-gray-400">
+                      No hay gastos registrados.
+                    </td>
+                  </tr>
+                ) : null}
+              </tbody>
+            </table>
+          </div>
+          {recentExpenses.length > 5 ? (
+            <div className="border-t border-gray-100 bg-gray-50/50 px-4 py-2.5 text-center text-xs dark:border-gray-700 dark:bg-gray-800/50">
+              <button
+                type="button"
+                onClick={() => setFinanceTab("expenses")}
+                className="font-medium text-rose-600 transition hover:text-rose-700 dark:text-rose-400"
+              >
+                Ver historial completo ({recentExpenses.length} gastos) →
+              </button>
+            </div>
+          ) : null}
+        </div>
+
+        <div
+          className={`overflow-hidden rounded-lg border border-gray-200 bg-white dark:border-gray-700 dark:bg-gray-800 ${dataCardAccent.rose} ${leftLine.rose}`}
+        >
           <div className="border-b border-gray-200 px-4 py-3 dark:border-gray-700">
             <h2 className="text-base font-semibold text-gray-950 dark:text-white">Cartera por cobrar</h2>
             <p className="text-sm text-gray-500 dark:text-gray-400">Saldos que requieren seguimiento.</p>
@@ -1162,7 +1854,18 @@ export default function FinancialDashboard({
                 const isOverdue = daysUntilDue !== null && daysUntilDue < 0;
 
                 return (
-                  <div key={receivable.receivableId} className="flex items-center justify-between gap-4 px-4 py-3">
+                  // Mismo pastel que ya usan el monto y los dias de la fila: ambar mientras solo
+                  // esta por vencer, rojo cuando ya vencio. Aqui las filas son div y no tr, asi que
+                  // no compiten con el hover gris de `.app-content table tbody tr:hover` y no hace
+                  // falta el "!" que si llevan las dos tablas vecinas.
+                  <div
+                    key={receivable.receivableId}
+                    className={`flex items-center justify-between gap-4 px-4 py-3 transition-colors ${
+                      isOverdue
+                        ? "hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                        : "hover:bg-amber-50 dark:hover:bg-amber-950/40"
+                    }`}
+                  >
                     <div className="min-w-0">
                       <p className="truncate text-sm font-semibold text-gray-950 dark:text-white">{receivable.memberName}</p>
                       <p className="text-xs text-gray-500 dark:text-gray-400">
@@ -1185,6 +1888,28 @@ export default function FinancialDashboard({
                       >
                         {describeDueDate(daysUntilDue)}
                       </p>
+                      {onCollectReceivable ? (
+                        <div className="mt-1.5 flex justify-end gap-1.5">
+                          <button
+                            type="button"
+                            disabled={Boolean(correctingId)}
+                            onClick={() => collectReceivable(receivable)}
+                            className="h-7 rounded-md bg-emerald-500 px-2.5 text-xs font-semibold text-white transition hover:bg-emerald-600 disabled:cursor-wait disabled:opacity-60"
+                          >
+                            Cobrar
+                          </button>
+                          <button
+                            type="button"
+                            disabled={Boolean(correctingId)}
+                            onClick={() =>
+                              voidPayment({ id: receivable.receivableId, memberName: receivable.memberName }, "la cuenta por cobrar")
+                            }
+                            className="h-7 rounded-md border border-gray-300 px-2.5 text-xs font-semibold text-gray-600 transition hover:bg-gray-50 disabled:cursor-wait disabled:opacity-60 dark:border-gray-600 dark:text-gray-300 dark:hover:bg-gray-700"
+                          >
+                            Anular
+                          </button>
+                        </div>
+                      ) : null}
                     </div>
                   </div>
                 );
@@ -1192,83 +1917,428 @@ export default function FinancialDashboard({
             )}
           </div>
         </div>
-        <div className="overflow-hidden rounded-lg border border-gray-200 bg-white dark:border-gray-700 dark:bg-gray-800">
-          <div className="border-b border-gray-200 px-4 py-3 dark:border-gray-700">
-            <h2 className="text-base font-semibold text-gray-950 dark:text-white">Pagos recientes</h2>
-          </div>
-          <div className="overflow-x-auto">
-            <table className="min-w-full divide-y divide-gray-200 text-sm dark:divide-gray-700">
-              <thead className="bg-gray-50 text-left text-xs font-semibold uppercase tracking-wide text-gray-600 dark:bg-gray-900/70 dark:text-gray-300">
-                <tr>
-                  <th className="px-4 py-3">Miembro</th>
-                  <th className="px-4 py-3">Monto</th>
-                  <th className="px-4 py-3">Estado</th>
-                  <th className="px-4 py-3">Fecha</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-gray-100 dark:divide-gray-700">
-                {data.recentPayments
-                  .filter((payment) => payment.status !== "Pending")
-                  .map((payment) => (
-                  <tr key={payment.paymentId}>
-                    <td className="px-4 py-3">
-                      <p className="font-medium text-gray-950 dark:text-white">{payment.memberName}</p>
-                      <p className="text-xs text-gray-500 dark:text-gray-400">{payment.planName}</p>
-                    </td>
-                    <td className="whitespace-nowrap px-4 py-3 text-gray-700 dark:text-gray-300">
-                      {formatCurrency(payment.amount, payment.currency || currency)}
-                    </td>
-                    <td className="px-4 py-3">
-                      <PaymentStatusBadge status={payment.status} />
-                    </td>
-                    <td className="whitespace-nowrap px-4 py-3 text-gray-700 dark:text-gray-300">
-                      {formatDateSimple(payment.paidAt || payment.createdAt)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-
-        <div className="overflow-hidden rounded-lg border border-gray-200 bg-white dark:border-gray-700 dark:bg-gray-800">
-          <div className="border-b border-gray-200 px-4 py-3 dark:border-gray-700">
-            <h2 className="text-base font-semibold text-gray-950 dark:text-white">Gastos recientes</h2>
-          </div>
-          <div className="overflow-x-auto">
-            <table className="min-w-full divide-y divide-gray-200 text-sm dark:divide-gray-700">
-              <thead className="bg-gray-50 text-left text-xs font-semibold uppercase tracking-wide text-gray-600 dark:bg-gray-900/70 dark:text-gray-300">
-                <tr>
-                  <th className="px-4 py-3">Concepto</th>
-                  <th className="px-4 py-3">Monto</th>
-                  <th className="px-4 py-3">Pago</th>
-                  <th className="px-4 py-3">Fecha</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-gray-100 dark:divide-gray-700">
-                {data.recentExpenses.map((expense) => (
-                  <tr key={expense.expenseId}>
-                    <td className="px-4 py-3">
-                      <p className="font-medium text-gray-950 dark:text-white">{expense.category}</p>
-                      <p className="text-xs text-gray-500 dark:text-gray-400">{expense.description}</p>
-                    </td>
-                    <td className="whitespace-nowrap px-4 py-3 text-gray-700 dark:text-gray-300">
-                      {formatCurrency(expense.amount, currency)}
-                    </td>
-                    <td className="whitespace-nowrap px-4 py-3 text-gray-700 dark:text-gray-300">
-                      <p>{expense.paymentMethod || "-"}</p>
-                      <p className="text-xs text-gray-500 dark:text-gray-400">{expense.provider || "Sin proveedor"}</p>
-                    </td>
-                    <td className="whitespace-nowrap px-4 py-3 text-gray-700 dark:text-gray-300">
-                      {expense.expenseDate ? formatDateSimple(expense.expenseDate, true) : formatDateSimple(expense.createdAt)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
       </div>
+      </>
+      ) : financeTab === "payments" ? (
+        <div className="space-y-6">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <h3 className="text-lg font-semibold text-gray-950 dark:text-white">Historial de pagos</h3>
+              <p className="text-sm text-gray-500 dark:text-gray-400">
+                Consulta completa de pagos con filtros por miembro, fecha y monto.
+              </p>
+            </div>
+            <div className="flex items-center gap-3">
+              <span className="rounded-full bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-700 ring-1 ring-inset ring-emerald-600/20 dark:bg-emerald-950/40 dark:text-emerald-300 dark:ring-emerald-500/30">
+                {filteredPayments.length} {filteredPayments.length === 1 ? "pago encontrado" : "pagos encontrados"}
+              </span>
+              <button
+                type="button"
+                onClick={() => setActiveAction(activeAction === "payment" ? null : "payment")}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:bg-emerald-700 dark:bg-emerald-500 dark:hover:bg-emerald-600"
+              >
+                <svg viewBox="0 0 20 20" fill="currentColor" className="h-4 w-4" aria-hidden="true">
+                  <path d="M10.75 4.75a.75.75 0 00-1.5 0v4.5h-4.5a.75.75 0 000 1.5h4.5v4.5a.75.75 0 001.5 0v-4.5h4.5a.75.75 0 000-1.5h-4.5v-4.5z" />
+                </svg>
+                Registrar pago
+              </button>
+            </div>
+          </div>
+
+          {activeAction === "payment" ? (
+            <ClientPaymentsTable
+              key="payment-table-tab"
+              members={members}
+              plans={plans}
+              currency={currency}
+              initialNameQuery={initialPaymentQuery}
+              onCancel={() => setActiveAction(null)}
+              onRenew={async (memberId, method, startDate, planName, paymentId) => {
+                const result = await onRenewMembership(memberId, method, startDate, planName, paymentId);
+                if (result?.ok) showNotice(result.message || "Membresia renovada y pago registrado.");
+                return result;
+              }}
+              onToggleSuspend={(memberId) => {
+                onToggleSuspend(memberId);
+                showNotice("Estado de la membresia actualizado.");
+              }}
+            />
+          ) : null}
+
+          {/* Panel de Filtros */}
+          <div className="rounded-xl border border-gray-200 bg-white p-4 shadow-sm dark:border-gray-700 dark:bg-gray-800">
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-gray-700 dark:text-gray-300">
+                  Filtrar por miembro
+                </label>
+                <div className="relative">
+                  <div className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3">
+                    <svg className="h-4 w-4 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+                    </svg>
+                  </div>
+                  <input
+                    type="text"
+                    value={paymentMemberFilter}
+                    onChange={(e) => handleMemberFilterChange(e.target.value)}
+                    placeholder="Nombre del socio..."
+                    className="w-full rounded-lg border border-gray-300 bg-white py-2 pl-9 pr-3 text-sm text-gray-900 placeholder:text-gray-400 focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500 dark:border-gray-600 dark:bg-gray-900 dark:text-white dark:placeholder:text-gray-500 dark:focus:border-emerald-400 dark:focus:ring-emerald-400"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-gray-700 dark:text-gray-300">
+                  Filtrar por fecha
+                </label>
+                <input
+                  type="date"
+                  value={paymentDateFilter}
+                  onChange={(e) => handleDateFilterChange(e.target.value)}
+                  className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500 dark:border-gray-600 dark:bg-gray-900 dark:text-white dark:focus:border-emerald-400 dark:focus:ring-emerald-400"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-gray-700 dark:text-gray-300">
+                  Filtrar por monto
+                </label>
+                <div className="relative">
+                  <div className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3">
+                    <span className="text-xs font-semibold text-gray-400">$</span>
+                  </div>
+                  <input
+                    type="number"
+                    value={paymentAmountFilter}
+                    onChange={(e) => handleAmountFilterChange(e.target.value)}
+                    placeholder="Monto..."
+                    className="w-full rounded-lg border border-gray-300 bg-white py-2 pl-7 pr-3 text-sm text-gray-900 placeholder:text-gray-400 focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500 dark:border-gray-600 dark:bg-gray-900 dark:text-white dark:placeholder:text-gray-500 dark:focus:border-emerald-400 dark:focus:ring-emerald-400"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-end">
+                {hasActiveFilters ? (
+                  <button
+                    type="button"
+                    onClick={handleClearFilters}
+                    className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-gray-300 bg-gray-50 px-3 py-2 text-sm font-semibold text-gray-700 transition hover:bg-gray-100 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-200 dark:hover:bg-gray-600"
+                  >
+                    <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12" />
+                    </svg>
+                    Limpiar filtros
+                  </button>
+                ) : (
+                  <div className="flex w-full items-center justify-center py-2 text-xs text-gray-400">
+                    Sin filtros aplicados
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Tabla de Pagos en ancho completo */}
+          <div className="overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm dark:border-gray-700 dark:bg-gray-800">
+            <div className="overflow-x-auto">
+              <table className="min-w-full divide-y divide-gray-200 text-sm dark:divide-gray-700">
+                <thead className="bg-gray-50/75 text-left text-xs font-semibold uppercase tracking-wide text-gray-600 dark:bg-gray-900/50 dark:text-gray-300">
+                  <tr>
+                    <th className="px-5 py-3.5">Miembro</th>
+                    <th className="px-5 py-3.5">Plan / Concepto</th>
+                    <th className="px-5 py-3.5">Monto</th>
+                    <th className="px-5 py-3.5">Estado</th>
+                    <th className="px-5 py-3.5">Fecha de pago</th>
+                    {onVoidPayment ? <th className="px-5 py-3.5 text-right">Acciones</th> : null}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-100 dark:divide-gray-700">
+                  {paginatedPayments.map((payment) => (
+                    <tr
+                      key={payment.paymentId}
+                      className={`transition-colors ${paymentRowHover[payment.status] || paymentRowHover.Pending}`}
+                    >
+                      <td className="px-5 py-3.5 font-medium text-gray-950 dark:text-white">
+                        {payment.memberName}
+                      </td>
+                      <td className="px-5 py-3.5 text-gray-600 dark:text-gray-300">
+                        {payment.planName || "Membresía"}
+                      </td>
+                      <td className="whitespace-nowrap px-5 py-3.5 font-semibold text-gray-900 dark:text-white">
+                        {formatCurrency(payment.amount, payment.currency || currency)}
+                      </td>
+                      <td className="px-5 py-3.5">
+                        <PaymentStatusBadge status={payment.status} />
+                      </td>
+                      <td className="whitespace-nowrap px-5 py-3.5 text-gray-600 dark:text-gray-300">
+                        {formatDateSimple(payment.paidAt || payment.createdAt)}
+                      </td>
+                      {onVoidPayment ? (
+                        <td className="whitespace-nowrap px-5 py-3.5 text-right">
+                          <button
+                            type="button"
+                            disabled={Boolean(correctingId)}
+                            onClick={() => voidPayment({ id: payment.paymentId, memberName: payment.memberName })}
+                            className="h-8 rounded-md border border-rose-200 px-3 text-xs font-semibold text-rose-700 transition hover:bg-rose-50 disabled:cursor-wait disabled:opacity-60 dark:border-rose-900 dark:text-rose-300 dark:hover:bg-rose-950/40"
+                          >
+                            {correctingId === payment.paymentId ? "Anulando..." : "Anular"}
+                          </button>
+                        </td>
+                      ) : null}
+                    </tr>
+                  ))}
+                  {filteredPayments.length === 0 ? (
+                    <tr>
+                      <td colSpan={onVoidPayment ? 6 : 5} className="px-6 py-12 text-center text-sm text-gray-500 dark:text-gray-400">
+                        {hasActiveFilters
+                          ? "No se encontraron pagos con los filtros seleccionados."
+                          : "No hay pagos registrados."}
+                      </td>
+                    </tr>
+                  ) : null}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Paginación */}
+            {filteredPayments.length > 0 ? (
+              <div className="flex flex-col items-center justify-between gap-3 border-t border-gray-200 bg-gray-50/50 px-5 py-3 sm:flex-row dark:border-gray-700 dark:bg-gray-900/30">
+                <span className="text-xs text-gray-500 dark:text-gray-400">
+                  Mostrando <strong className="text-gray-700 dark:text-gray-200">{paymentStartIndex + 1}</strong> a{" "}
+                  <strong className="text-gray-700 dark:text-gray-200">{Math.min(paymentStartIndex + PAYMENTS_PER_PAGE, filteredPayments.length)}</strong> de{" "}
+                  <strong className="text-gray-700 dark:text-gray-200">{filteredPayments.length}</strong> pagos · Página{" "}
+                  <strong className="text-gray-700 dark:text-gray-200">{currentPaymentPage}</strong> de{" "}
+                  <strong className="text-gray-700 dark:text-gray-200">{totalPaymentPages}</strong>
+                </span>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setPaymentPage((prev) => Math.max(1, prev - 1))}
+                    disabled={currentPaymentPage <= 1}
+                    className="inline-flex items-center gap-1 rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs font-semibold text-gray-700 shadow-sm transition hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-40 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-200 dark:hover:bg-gray-700"
+                  >
+                    ← Anterior
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPaymentPage((prev) => Math.min(totalPaymentPages, prev + 1))}
+                    disabled={currentPaymentPage >= totalPaymentPages}
+                    className="inline-flex items-center gap-1 rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs font-semibold text-gray-700 shadow-sm transition hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-40 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-200 dark:hover:bg-gray-700"
+                  >
+                    Siguiente →
+                  </button>
+                </div>
+              </div>
+            ) : null}
+          </div>
+        </div>
+      ) : (
+        <div className="space-y-6">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <h3 className="text-lg font-semibold text-gray-950 dark:text-white">Historial de gastos</h3>
+              <p className="text-sm text-gray-500 dark:text-gray-400">
+                Consulta completa de gastos con filtros por concepto, fecha y monto.
+              </p>
+            </div>
+            <div className="flex items-center gap-3">
+              <span className="rounded-full bg-rose-50 px-3 py-1 text-xs font-semibold text-rose-700 ring-1 ring-inset ring-rose-600/20 dark:bg-rose-950/40 dark:text-rose-300 dark:ring-rose-500/30">
+                {filteredExpenses.length} {filteredExpenses.length === 1 ? "gasto encontrado" : "gastos encontrados"}
+              </span>
+              <button
+                type="button"
+                onClick={() => setActiveAction(activeAction === "expense" ? null : "expense")}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:bg-rose-700 dark:bg-rose-500 dark:hover:bg-rose-600"
+              >
+                <svg viewBox="0 0 20 20" fill="currentColor" className="h-4 w-4" aria-hidden="true">
+                  <path d="M10.75 4.75a.75.75 0 00-1.5 0v4.5h-4.5a.75.75 0 000 1.5h4.5v4.5a.75.75 0 001.5 0v-4.5h4.5a.75.75 0 000-1.5h-4.5v-4.5z" />
+                </svg>
+                Registrar gasto
+              </button>
+            </div>
+          </div>
+
+          {activeAction === "expense" ? (
+            <ExpenseForm
+              key="expense-form-tab"
+              onCancel={() => setActiveAction(null)}
+              onSubmit={async (expense) => {
+                const result = await onRegisterExpense(expense);
+                if (result?.ok) finishAction("Gasto registrado y utilidad actualizada.");
+                return result;
+              }}
+            />
+          ) : null}
+
+          {/* Panel de Filtros */}
+          <div className="rounded-xl border border-gray-200 bg-white p-4 shadow-sm dark:border-gray-700 dark:bg-gray-800">
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-gray-700 dark:text-gray-300">
+                  Filtrar por concepto / proveedor
+                </label>
+                <div className="relative">
+                  <div className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3">
+                    <svg className="h-4 w-4 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+                    </svg>
+                  </div>
+                  <input
+                    type="text"
+                    value={expenseSearchFilter}
+                    onChange={(e) => handleExpenseSearchFilterChange(e.target.value)}
+                    placeholder="Concepto, categoría, proveedor..."
+                    className="w-full rounded-lg border border-gray-300 bg-white py-2 pl-9 pr-3 text-sm text-gray-900 placeholder:text-gray-400 focus:border-rose-500 focus:outline-none focus:ring-1 focus:ring-rose-500 dark:border-gray-600 dark:bg-gray-900 dark:text-white dark:placeholder:text-gray-500 dark:focus:border-rose-400 dark:focus:ring-rose-400"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-gray-700 dark:text-gray-300">
+                  Filtrar por fecha
+                </label>
+                <input
+                  type="date"
+                  value={expenseDateFilter}
+                  onChange={(e) => handleExpenseDateFilterChange(e.target.value)}
+                  className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 focus:border-rose-500 focus:outline-none focus:ring-1 focus:ring-rose-500 dark:border-gray-600 dark:bg-gray-900 dark:text-white dark:focus:border-rose-400 dark:focus:ring-rose-400"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-gray-700 dark:text-gray-300">
+                  Filtrar por monto
+                </label>
+                <div className="relative">
+                  <span className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3 text-xs font-semibold text-gray-400">$</span>
+                  <input
+                    type="number"
+                    value={expenseAmountFilter}
+                    onChange={(e) => handleExpenseAmountFilterChange(e.target.value)}
+                    placeholder="Monto..."
+                    className="w-full rounded-lg border border-gray-300 bg-white py-2 pl-7 pr-3 text-sm text-gray-900 placeholder:text-gray-400 focus:border-rose-500 focus:outline-none focus:ring-1 focus:ring-rose-500 dark:border-gray-600 dark:bg-gray-900 dark:text-white dark:placeholder:text-gray-500 dark:focus:border-rose-400 dark:focus:ring-rose-400"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-end">
+                {hasActiveExpenseFilters ? (
+                  <button
+                    type="button"
+                    onClick={handleClearExpenseFilters}
+                    className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-gray-300 bg-gray-50 px-3 py-2 text-sm font-semibold text-gray-700 transition hover:bg-gray-100 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-200 dark:hover:bg-gray-600"
+                  >
+                    <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12" />
+                    </svg>
+                    Limpiar filtros
+                  </button>
+                ) : (
+                  <p className="text-xs text-gray-400 dark:text-gray-500">Sin filtros activos</p>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Tabla de Gastos */}
+          <div className="overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm dark:border-gray-700 dark:bg-gray-800">
+            <div className="overflow-x-auto">
+              <table className="min-w-full divide-y divide-gray-200 text-sm dark:divide-gray-700">
+                <thead className="bg-gray-50/75 text-left text-xs font-semibold uppercase tracking-wider text-gray-500 dark:bg-gray-900/50 dark:text-gray-400">
+                  <tr>
+                    <th scope="col" className="px-5 py-3">Concepto / Categoría</th>
+                    <th scope="col" className="px-5 py-3">Monto</th>
+                    <th scope="col" className="px-5 py-3">Medio de pago</th>
+                    <th scope="col" className="px-5 py-3">Proveedor</th>
+                    <th scope="col" className="px-5 py-3">Fecha</th>
+                    {onVoidExpense ? <th scope="col" className="px-5 py-3 text-right">Acciones</th> : null}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-200 dark:divide-gray-700">
+                  {paginatedExpenses.map((expense) => {
+                    const rowStyle = getExpenseRowStyle(expense.category);
+                    return (
+                      <tr key={expense.expenseId} className={`transition-colors ${rowStyle.hover}`}>
+                        <td className={`border-l-4 ${rowStyle.accent} px-5 py-3.5`}>
+                          <p className="font-semibold text-gray-950 dark:text-white">{expense.category}</p>
+                          <p className="text-xs text-gray-500 dark:text-gray-400">{expense.description}</p>
+                        </td>
+                        <td className="whitespace-nowrap px-5 py-3.5 font-semibold text-rose-600 dark:text-rose-400">
+                          {formatCurrency(expense.amount, currency)}
+                        </td>
+                        <td className="whitespace-nowrap px-5 py-3.5 text-gray-600 dark:text-gray-300">
+                          {expense.paymentMethod || "-"}
+                        </td>
+                        <td className="whitespace-nowrap px-5 py-3.5 text-gray-600 dark:text-gray-300">
+                          {expense.provider || "Sin proveedor"}
+                        </td>
+                        <td className="whitespace-nowrap px-5 py-3.5 text-gray-600 dark:text-gray-300">
+                          {expense.expenseDate ? formatDateSimple(expense.expenseDate, true) : formatDateSimple(expense.createdAt)}
+                        </td>
+                        {onVoidExpense ? (
+                          <td className="whitespace-nowrap px-5 py-3.5 text-right">
+                            <button
+                              type="button"
+                              disabled={Boolean(correctingId)}
+                              onClick={() => voidExpense(expense)}
+                              className="h-8 rounded-md border border-rose-200 px-3 text-xs font-semibold text-rose-700 transition hover:bg-rose-50 disabled:cursor-wait disabled:opacity-60 dark:border-rose-900 dark:text-rose-300 dark:hover:bg-rose-950/40"
+                            >
+                              {correctingId === expense.expenseId ? "Anulando..." : "Anular"}
+                            </button>
+                          </td>
+                        ) : null}
+                      </tr>
+                    );
+                  })}
+                  {filteredExpenses.length === 0 ? (
+                    <tr>
+                      <td colSpan={onVoidExpense ? 6 : 5} className="px-6 py-12 text-center text-sm text-gray-500 dark:text-gray-400">
+                        {hasActiveExpenseFilters
+                          ? "No se encontraron gastos con los filtros seleccionados."
+                          : "No hay gastos registrados."}
+                      </td>
+                    </tr>
+                  ) : null}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Paginación */}
+            {filteredExpenses.length > 0 ? (
+              <div className="flex flex-col items-center justify-between gap-3 border-t border-gray-200 bg-gray-50/50 px-5 py-3 sm:flex-row dark:border-gray-700 dark:bg-gray-900/30">
+                <span className="text-xs text-gray-500 dark:text-gray-400">
+                  Mostrando <strong className="text-gray-700 dark:text-gray-200">{expenseStartIndex + 1}</strong> a{" "}
+                  <strong className="text-gray-700 dark:text-gray-200">{Math.min(expenseStartIndex + EXPENSES_PER_PAGE, filteredExpenses.length)}</strong> de{" "}
+                  <strong className="text-gray-700 dark:text-gray-200">{filteredExpenses.length}</strong> gastos · Página{" "}
+                  <strong className="text-gray-700 dark:text-gray-200">{currentExpensePage}</strong> de{" "}
+                  <strong className="text-gray-700 dark:text-gray-200">{totalExpensePages}</strong>
+                </span>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setExpensePage((prev) => Math.max(1, prev - 1))}
+                    disabled={currentExpensePage <= 1}
+                    className="inline-flex items-center gap-1 rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs font-semibold text-gray-700 shadow-sm transition hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-40 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-200 dark:hover:bg-gray-700"
+                  >
+                    ← Anterior
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setExpensePage((prev) => Math.min(totalExpensePages, prev + 1))}
+                    disabled={currentExpensePage >= totalExpensePages}
+                    className="inline-flex items-center gap-1 rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs font-semibold text-gray-700 shadow-sm transition hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-40 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-200 dark:hover:bg-gray-700"
+                  >
+                    Siguiente →
+                  </button>
+                </div>
+              </div>
+            ) : null}
+          </div>
+        </div>
+      )}
     </section>
   );
 }

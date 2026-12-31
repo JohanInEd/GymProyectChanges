@@ -29,7 +29,13 @@ public sealed class AnonymousEndpointTests
         ["AuthController.ResetPassword"] = "authorised by the emailed single-use token instead",
         ["AuthController.VerifyEmail"] = "authorised by the emailed single-use token instead",
         ["InviteCodesController.Validate"] = "runs before any gym or account exists",
-        ["InviteCodesController.Redeem"] = "runs before any gym or account exists"
+        ["InviteCodesController.Redeem"] = "runs before any gym or account exists",
+        ["GymCodesController.Validate"] =
+            "the member types the gym code before logging in, so there is no token yet; returns only "
+            + "the gym's name, city and versioned logo URL, which are already public on the poster the code is printed on",
+        ["GymCodesController.Logo"] =
+            "public gym logo displayed right after entering the gym code before member login; strictly "
+            + "rate-limited, cached immutably by content hash and restricted to PNG/JPG/WebP"
     };
 
     private readonly ApiFixture _fixture;

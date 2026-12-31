@@ -1,9 +1,13 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import ClassCatalogManager from "./ClassCatalogManager.jsx";
+import MemberAvatar from "./MemberAvatar.jsx";
+import { withoutExpiredMemberships } from "../membershipStatus.js";
+import { addDaysIso, todayIso } from "../dates.js";
 
 const initialClassForm = {
   name: "",
   coach: "",
-  date: new Date(Date.now() + 86400000).toISOString().slice(0, 10),
+  date: addDaysIso(todayIso(), 1),
   time: "18:00",
   duration: "60",
   capacity: "12",
@@ -30,25 +34,61 @@ export default function ClassSchedule({
   onCreateClassWithReservation,
   onReserve,
   onCancelReservation,
+  onDeleteClass,
+  onSaveClassTemplate,
+  onDeleteClassTemplate,
 }) {
   const [selectedClassId, setSelectedClassId] = useState(classes[0]?.id || "");
-  const [selectedMemberId, setSelectedMemberId] = useState(members[0]?.memberId || "");
+  const [selectedMemberId, setSelectedMemberId] = useState(
+    () => withoutExpiredMemberships(members)[0]?.memberId || "",
+  );
   const [classForm, setClassForm] = useState({ ...initialClassForm, coach: currentUser.name });
   const [notice, setNotice] = useState(null);
   const [memberQuery, setMemberQuery] = useState("");
   const [scheduleMemberId, setScheduleMemberId] = useState("");
   const [scheduleNotice, setScheduleNotice] = useState(null);
+  const [classToDelete, setClassToDelete] = useState(null);
+  const isTrainer = currentUser.role === "trainer";
+
+  useEffect(() => {
+    if (!classToDelete) {
+      return;
+    }
+
+    function handleKeyDown(event) {
+      if (event.key === "Escape") {
+        setClassToDelete(null);
+      }
+    }
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [classToDelete]);
+
+  // Los socios con la mensualidad vencida no se listan en esta pantalla: no se les reserva un cupo.
+  // El nombre de cada asistente sale de la propia reserva y no de
+  // `members`: al entrenador el servidor solo le manda sus miembros, y buscarlo ahi dejaria a los de
+  // otros entrenadores como un "Miembro" anonimo.
+  const activeMembers = useMemo(() => withoutExpiredMemberships(members), [members]);
 
   const scheduleMembers = useMemo(() => {
     const query = memberQuery.trim().toLowerCase();
 
-    return members.filter((member) => !query || member.fullName.toLowerCase().includes(query));
-  }, [members, memberQuery]);
+    return activeMembers.filter((member) => !query || member.fullName.toLowerCase().includes(query));
+  }, [activeMembers, memberQuery]);
 
   const selectedClass = classes.find((item) => item.id === selectedClassId) || classes[0];
   const selectedReservations = reservations.filter(
     (reservation) => reservation.classId === selectedClass?.id && reservation.status === "confirmed",
   );
+
+  // El socio elegido para reservar, ya validado contra la lista que se esta mostrando. Se deriva en
+  // vez de guardarse porque el que estaba elegido puede vencer mientras la pantalla esta abierta: el
+  // <select> caeria en su primera opcion y el estado seguiria apuntando al vencido, asi que se
+  // reservaria para uno distinto del que se ve.
+  const reservationMemberId = activeMembers.some((member) => member.memberId === selectedMemberId)
+    ? selectedMemberId
+    : activeMembers[0]?.memberId || "";
 
   const classCards = useMemo(
     () =>
@@ -60,7 +100,7 @@ export default function ClassSchedule({
 
   async function reserve(event) {
     event.preventDefault();
-    const result = await onReserve(selectedClass.id, selectedMemberId);
+    const result = await onReserve(selectedClass.id, reservationMemberId);
     setNotice(result);
   }
 
@@ -217,7 +257,13 @@ export default function ClassSchedule({
                   </p>
                   <div className="mt-1 max-h-72 space-y-1 overflow-y-auto">
                     {scheduleMembers.length === 0 ? (
-                      <p className="px-2 py-4 text-sm text-slate-500">No se encontraron miembros con ese nombre.</p>
+                      <p className="px-2 py-4 text-sm text-slate-500">
+                        {activeMembers.length === 0
+                          ? members.length === 0
+                            ? "No hay miembros registrados."
+                            : "Ningun miembro tiene la mensualidad al dia."
+                          : "No se encontraron miembros con ese nombre."}
+                      </p>
                     ) : (
                       scheduleMembers.map((member) => {
                         const isSelected = scheduleMemberId === member.memberId;
@@ -236,9 +282,7 @@ export default function ClassSchedule({
                                 : "hover:bg-slate-50 dark:hover:bg-slate-800/60"
                             }`}
                           >
-                            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-slate-100 text-xs font-bold text-slate-600 dark:bg-slate-700 dark:text-slate-200">
-                              {member.fullName.split(" ").map((name) => name[0]).slice(0, 2).join("")}
-                            </span>
+                            <MemberAvatar member={member} className="h-9 w-9 rounded-full text-xs" />
                             <span className="min-w-0">
                               <span className="block truncate text-sm font-semibold text-slate-950 dark:text-white">{member.fullName}</span>
                               <span className="block truncate text-xs text-slate-500 dark:text-slate-400">{member.email}</span>
@@ -295,7 +339,7 @@ export default function ClassSchedule({
 
                   {classCatalog.length === 0 ? (
                     <p className="mt-3 text-xs text-slate-500 dark:text-slate-400">
-                      Registra clases en Configuracion para que aparezcan aqui automaticamente.
+                      Registra clases en "Registrar clase", mas abajo, para que aparezcan aqui automaticamente.
                     </p>
                   ) : null}
 
@@ -335,16 +379,16 @@ export default function ClassSchedule({
             </p>
 
             <label className="mt-5 block">
-              <span className="text-sm font-semibold text-slate-700 dark:text-slate-300">Cliente</span>
+              <span className="text-sm font-semibold text-slate-700 dark:text-slate-300">Miembro</span>
               <select
-                value={selectedMemberId}
+                value={reservationMemberId}
                 onChange={(event) => {
                   setSelectedMemberId(event.target.value);
                   setNotice(null);
                 }}
                 className="mt-1.5 h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm dark:border-slate-700 dark:bg-slate-950"
               >
-                {members.map((member) => (
+                {activeMembers.map((member) => (
                   <option key={member.memberId} value={member.memberId}>
                     {member.fullName} · {member.planName}
                   </option>
@@ -362,15 +406,30 @@ export default function ClassSchedule({
               </p>
             ) : null}
 
-            <button type="submit" disabled={!selectedClass || !selectedMemberId} className="mt-5 h-11 w-full rounded-xl bg-emerald-500 text-sm font-bold text-white shadow-md shadow-emerald-500/20 hover:bg-emerald-600 disabled:opacity-40">
+            <button type="submit" disabled={!selectedClass || !reservationMemberId} className="mt-5 h-11 w-full rounded-xl bg-emerald-500 text-sm font-bold text-white shadow-md shadow-emerald-500/20 hover:bg-emerald-600 disabled:opacity-40">
               Confirmar reserva
             </button>
           </form>
 
-          <div className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white dark:border-slate-800 dark:bg-slate-900">
-            <div className="border-b border-slate-200 px-5 py-4 dark:border-slate-800">
-              <h2 className="font-bold">Lista de asistentes</h2>
-              <p className="text-xs text-slate-500">{selectedReservations.length} reservas confirmadas</p>
+          <div className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-lg shadow-emerald-500/10 dark:border-slate-800 dark:bg-slate-900 dark:shadow-emerald-900/30">
+            <div className="flex items-start justify-between gap-3 border-b border-l-4 border-slate-200 border-l-emerald-500 px-5 py-4 dark:border-slate-800 dark:border-l-emerald-400">
+              <div>
+                <h2 className="font-bold">Lista de asistentes</h2>
+                <p className="text-xs text-slate-500">
+                  {selectedClass ? `${selectedClass.name} · ` : ""}
+                  {selectedReservations.length} reservas confirmadas
+                </p>
+              </div>
+              {canManageClasses && selectedClass && onDeleteClass ? (
+                <button
+                  type="button"
+                  onClick={() => setClassToDelete(selectedClass)}
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-rose-200 px-2.5 py-1.5 text-xs font-semibold text-rose-600 transition hover:bg-rose-50 dark:border-rose-900 dark:text-rose-400 dark:hover:bg-rose-950/40"
+                >
+                  <TrashIcon className="h-3.5 w-3.5" />
+                  Eliminar clase
+                </button>
+              ) : null}
             </div>
             <div className="divide-y divide-slate-100 dark:divide-slate-800">
               {selectedReservations.length === 0 ? (
@@ -378,19 +437,24 @@ export default function ClassSchedule({
               ) : (
                 selectedReservations.map((reservation) => {
                   const member = members.find((item) => item.memberId === reservation.memberId);
+                  // El entrenador solo recibe sus miembros, asi que "lo encuentro en members" es lo
+                  // mismo que "es mio": solo a esos les puede cancelar (el servidor lo exige igual).
+                  const canCancel = !isTrainer || Boolean(member);
                   return (
                     <div key={reservation.id} className="flex items-center justify-between gap-3 px-5 py-3">
                       <div>
-                        <p className="text-sm font-semibold">{member?.fullName || "Cliente"}</p>
-                        <p className="text-xs text-slate-500">{member?.planName}</p>
+                        <p className="text-sm font-semibold">{reservation.memberName || member?.fullName || "Miembro"}</p>
+                        {member?.planName ? <p className="text-xs text-slate-500">{member.planName}</p> : null}
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => onCancelReservation(reservation.id)}
-                        className="text-xs font-semibold text-rose-600 hover:text-rose-700"
-                      >
-                        Cancelar
-                      </button>
+                      {canCancel ? (
+                        <button
+                          type="button"
+                          onClick={() => onCancelReservation(reservation.id)}
+                          className="text-xs font-semibold text-rose-600 hover:text-rose-700"
+                        >
+                          Cancelar
+                        </button>
+                      ) : null}
                     </div>
                   );
                 })
@@ -399,6 +463,98 @@ export default function ClassSchedule({
           </div>
         </aside>
       </div>
+
+      {canManageClasses ? (
+        <ClassCatalogManager
+          classCatalog={classCatalog}
+          onSaveClassTemplate={onSaveClassTemplate}
+          onDeleteClassTemplate={onDeleteClassTemplate}
+        />
+      ) : null}
+
+      {classToDelete ? (
+        <DeleteClassDialog
+          gymClass={classToDelete}
+          bookedCount={
+            reservations.filter((item) => item.classId === classToDelete.id && item.status === "confirmed").length
+          }
+          onCancel={() => setClassToDelete(null)}
+          onConfirm={async () => {
+            const deleted = await onDeleteClass(classToDelete.id);
+            if (deleted !== false) {
+              setClassToDelete(null);
+              setSelectedClassId("");
+            }
+          }}
+        />
+      ) : null}
     </section>
+  );
+}
+
+function DeleteClassDialog({ gymClass, bookedCount, onCancel, onConfirm }) {
+  const [deleting, setDeleting] = useState(false);
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-gray-950/50 p-4" onClick={onCancel}>
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="delete-scheduled-class-title"
+        onClick={(event) => event.stopPropagation()}
+        className="w-full max-w-sm rounded-lg border border-gray-200 bg-white p-5 shadow-xl dark:border-gray-700 dark:bg-gray-800"
+      >
+        <div className="flex items-center gap-3">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-rose-100 text-rose-600 dark:bg-rose-950/40 dark:text-rose-400">
+            <TrashIcon className="h-5 w-5" />
+          </div>
+          <h2 id="delete-scheduled-class-title" className="text-base font-semibold text-gray-950 dark:text-white">
+            Eliminar clase
+          </h2>
+        </div>
+
+        <p className="mt-3 text-sm text-gray-600 dark:text-gray-300">
+          Seguro que deseas eliminar{" "}
+          <span className="font-semibold text-gray-950 dark:text-white">{gymClass.name}</span> del{" "}
+          {formatDate(gymClass.date, gymClass.time)}?
+        </p>
+        {bookedCount > 0 ? (
+          <p className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-sm font-medium text-amber-800 dark:bg-amber-950/40 dark:text-amber-300">
+            {bookedCount === 1 ? "Tiene 1 reserva, que se cancelara." : `Tiene ${bookedCount} reservas, que se cancelaran.`}
+          </p>
+        ) : null}
+        <p className="mt-2 text-sm text-gray-600 dark:text-gray-300">Esta accion no se puede deshacer.</p>
+
+        <div className="mt-5 flex justify-end gap-2">
+          <button
+            type="button"
+            onClick={onCancel}
+            className="h-10 rounded-xl border border-gray-300 px-4 text-sm font-semibold text-gray-600 transition hover:bg-gray-50 dark:border-gray-600 dark:text-gray-300 dark:hover:bg-gray-700"
+          >
+            Cancelar
+          </button>
+          <button
+            type="button"
+            disabled={deleting}
+            onClick={async () => {
+              setDeleting(true);
+              await onConfirm();
+              setDeleting(false);
+            }}
+            className="h-10 rounded-xl bg-rose-600 px-4 text-sm font-semibold text-white shadow-md shadow-rose-600/20 transition hover:bg-rose-700 disabled:opacity-60"
+          >
+            {deleting ? "Eliminando..." : "Eliminar"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function TrashIcon({ className }) {
+  return (
+    <svg viewBox="0 0 24 24" className={className} fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+      <path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v6M14 11v6" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
   );
 }

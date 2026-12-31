@@ -17,13 +17,19 @@ public sealed class ConsoleEmailSender : IEmailSender
         _logger = logger;
     }
 
-    public Task SendAsync(string toEmail, string subject, string htmlBody, CancellationToken cancellationToken = default)
+    public Task SendAsync(string toEmail, string subject, string htmlBody, CancellationToken cancellationToken = default) =>
+        SendAsync(new EmailMessage(toEmail, subject, htmlBody), cancellationToken);
+
+    public Task SendAsync(EmailMessage message, CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(message);
+
         _logger.LogInformation(
-            "[DEV EMAIL] To: {To} | Subject: {Subject}\n{Body}",
-            toEmail,
-            subject,
-            htmlBody);
+            "[DEV EMAIL] To: {To} | Subject: {Subject} | IdempotencyKey: {IdempotencyKey}\n{Body}",
+            message.ToEmail,
+            message.Subject,
+            message.IdempotencyKey,
+            message.HtmlBody);
 
         return Task.CompletedTask;
     }

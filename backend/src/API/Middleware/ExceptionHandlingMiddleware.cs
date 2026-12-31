@@ -1,4 +1,6 @@
 using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
+using Npgsql;
 
 namespace GymSaaS.API.Middleware;
 
@@ -23,6 +25,20 @@ public sealed class ExceptionHandlingMiddleware
         try
         {
             await _next(context);
+        }
+        catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation }
+            && !context.Response.HasStarted)
+        {
+            // Una carrera perdida contra un indice unico (dos recepcionistas con el mismo socio, un doble
+            // toque en el telefono) no es un error del servidor: el dato ya existe. 409 con un mensaje que
+            // se puede leer, en lugar de un 500 que parece una caida.
+            _logger.LogWarning(ex, "Unique violation for {Method} {Path}", context.Request.Method, context.Request.Path);
+
+            context.Response.Clear();
+            context.Response.StatusCode = StatusCodes.Status409Conflict;
+            context.Response.ContentType = "application/json";
+            await context.Response.WriteAsync(JsonSerializer.Serialize(
+                "Ese registro ya existe o cambio mientras lo guardabas. Actualiza la pantalla e intenta de nuevo."));
         }
         catch (Exception ex)
         {

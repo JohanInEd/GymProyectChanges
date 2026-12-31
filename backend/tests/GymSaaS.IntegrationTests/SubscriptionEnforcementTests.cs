@@ -148,7 +148,7 @@ public sealed class SubscriptionEnforcementTests
             .IgnoreQueryFilters()
             .SingleAsync(s => s.TenantId == tenantId);
 
-        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var today = GymDay.Today;
         subscription.EndDate = today.AddDays(-daysPastEnd);
         subscription.StartDate = subscription.EndDate.AddDays(-14);
         await dbContext.SaveChangesAsync();

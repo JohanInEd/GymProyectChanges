@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import BirthDatePicker from "./BirthDatePicker.jsx";
+import { addDaysIso, todayIso } from "../dates.js";
 
 const paymentMethods = ["Efectivo", "Transferencia", "Tarjeta"];
 
@@ -20,7 +21,6 @@ const initialForm = {
   discountEnabled: false,
   discountPercent: "",
   paymentMethod: "Efectivo",
-  paymentPaid: true,
 };
 
 function formatCurrency(value) {
@@ -170,8 +170,23 @@ function MailIcon() {
 }
 
 
-export default function ClientForm({ onCreate, onUpdate, onCancelEdit, editingMember = null, plans = [] }) {
+// onGoToProgress llega solo si el usuario tiene permiso sobre Progreso (recepcion no lo
+// tiene): sin el, el aviso se muestra sin boton en vez de mandar a una pestana vetada.
+export default function ClientForm({
+  onCreate,
+  onUpdate,
+  onCancelEdit,
+  onGoToProgress,
+  editingMember = null,
+  plans = [],
+  members = [],
+}) {
   const [form, setForm] = useState(initialForm);
+  const [emailError, setEmailError] = useState("");
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  // Id de la inscripcion en curso. Se repite en los reintentos (doble clic, red lenta) y el servidor
+  // devuelve el socio ya creado en vez de crear otro; cambia solo cuando una inscripcion entra.
+  const pendingMemberId = useRef(crypto.randomUUID());
   const isEditing = Boolean(editingMember);
   const selectedPlan = plans.find((plan) => plan.id === form.planId) ?? null;
   const computedAge = calculateAge(form.birthDate);
@@ -221,6 +236,9 @@ export default function ClientForm({ onCreate, onUpdate, onCancelEdit, editingMe
   }, [editingMember?.memberId]);
 
   function updateField(field, value) {
+    if (field === "email") {
+      setEmailError("");
+    }
     setForm((current) => ({ ...current, [field]: value }));
   }
 
@@ -230,22 +248,78 @@ export default function ClientForm({ onCreate, onUpdate, onCancelEdit, editingMe
     setForm((current) => ({ ...current, planId: plan.id }));
   }
 
-  function handleSubmit(event) {
+  async function handleSubmit(event) {
     event.preventDefault();
 
-    if (!form.fullName.trim() || !selectedPlan) {
+    // La ficha en edicion no depende del plan (el payload no lo lleva): exigirlo dejaba el boton muerto,
+    // sin ningun mensaje, para cualquier socio cuyo plan ya no existe.
+    if (isSubmitting || !form.fullName.trim() || (!isEditing && !selectedPlan)) {
       return;
     }
 
-    if (isEditing) {
-      onUpdate({
-        memberId: editingMember.memberId,
+    const trimmedEmail = form.email.trim().toLowerCase();
+    if (trimmedEmail) {
+      const isDuplicate = members.some((m) => {
+        if (isEditing && m.memberId === editingMember?.memberId) return false;
+        return m.email && m.email.trim().toLowerCase() === trimmedEmail;
+      });
+      if (isDuplicate) {
+        setEmailError("Ya existe un miembro registrado con este correo en este gimnasio.");
+        return;
+      }
+    }
+
+    // El formulario se limpia solo si el servidor acepto. Antes se vaciaba al instante, y un rechazo
+    // (correo repetido, monto invalido, gimnasio en solo lectura) borraba los ~15 campos y las medidas
+    // de alguien que ya se habia ido del mostrador.
+    setIsSubmitting(true);
+    try {
+      if (isEditing) {
+        const result = await onUpdate({
+          memberId: editingMember.memberId,
+          fullName: form.fullName.trim(),
+          email: form.email.trim() ? form.email.trim().toLowerCase() : "",
+          phone: form.phone.trim(),
+          gender: form.gender,
+          birthDate: form.birthDate || null,
+          age: calculateAge(form.birthDate),
+          // Solo la altura: el resto de la biometria es historial de Progreso y se
+          // actualiza registrando una medicion, no editando la ficha.
+          bodyMetrics: {
+            heightCm: Number(form.heightCm) || null,
+          },
+        });
+        if (result?.ok) {
+          setForm({ ...initialForm, planId: selectedPlan?.id ?? plans[0]?.id ?? "" });
+        }
+        return;
+      }
+
+      const result = await onCreate({
+        memberId: pendingMemberId.current,
         fullName: form.fullName.trim(),
         email: form.email.trim() ? form.email.trim().toLowerCase() : "",
         phone: form.phone.trim(),
         gender: form.gender,
         birthDate: form.birthDate || null,
         age: calculateAge(form.birthDate),
+        planName: selectedPlan.name,
+        subscriptionValue: selectedPlan.price || 0,
+        // El cobro de la inscripcion viaja con el registro: "Paid" entra al ingreso del
+        // mes, "Pending" queda en cartera por cobrar. Un monto en cero no cobra nada.
+        // paymentAmount es lo realmente cobrado (ya con el descuento); subscriptionValue
+        // se queda como el precio de lista, asi el descuento es solo para este cliente.
+        paymentAmount: amountToPay > 0 ? amountToPay : 0,
+        paymentMethod: form.paymentMethod,
+        // La inscripcion siempre se cobra: el valor entra como ingreso del mes en Finanzas
+        // sin tener que registrarlo aparte. Un monto en cero no genera ningun pago.
+        paymentStatus: amountToPay > 0 ? "Paid" : null,
+        startDate: todayIso(),
+        endDate: addDaysIso(todayIso(), selectedPlan.durationDays || 30),
+        daysToExpire: selectedPlan.durationDays || 30,
+        status: "Active",
+        visualColor: "Green",
+        tailwindClass: "bg-green-100 text-green-800",
         bodyMetrics: {
           heightCm: Number(form.heightCm) || null,
           weightKg: Number(form.weightKg) || null,
@@ -256,52 +330,19 @@ export default function ClientForm({ onCreate, onUpdate, onCancelEdit, editingMe
           legCm: Number(form.legCm) || null,
         },
       });
-      setForm({ ...initialForm, planId: selectedPlan.id });
-      return;
+
+      if (result?.ok) {
+        // La siguiente inscripcion es otra persona: id nuevo.
+        pendingMemberId.current = crypto.randomUUID();
+        setForm({ ...initialForm, planId: selectedPlan.id });
+      }
+    } finally {
+      setIsSubmitting(false);
     }
-
-    const today = new Date();
-    const endDate = new Date(today);
-    endDate.setDate(today.getDate() + (selectedPlan.durationDays || 30));
-
-    onCreate({
-      memberId: crypto.randomUUID(),
-      fullName: form.fullName.trim(),
-      email: form.email.trim() ? form.email.trim().toLowerCase() : "",
-      phone: form.phone.trim(),
-      gender: form.gender,
-      birthDate: form.birthDate || null,
-      age: calculateAge(form.birthDate),
-      planName: selectedPlan.name,
-      subscriptionValue: selectedPlan.price || 0,
-      // El cobro de la inscripcion viaja con el registro: "Paid" entra al ingreso del
-      // mes, "Pending" queda en cartera por cobrar. Un monto en cero no cobra nada.
-      // paymentAmount es lo realmente cobrado (ya con el descuento); subscriptionValue
-      // se queda como el precio de lista, asi el descuento es solo para este cliente.
-      paymentAmount: amountToPay > 0 ? amountToPay : 0,
-      paymentMethod: form.paymentMethod,
-      paymentStatus: amountToPay > 0 ? (form.paymentPaid ? "Paid" : "Pending") : null,
-      startDate: today.toISOString().slice(0, 10),
-      endDate: endDate.toISOString().slice(0, 10),
-      daysToExpire: selectedPlan.durationDays || 30,
-      status: "Active",
-      visualColor: "Green",
-      tailwindClass: "bg-green-100 text-green-800",
-      bodyMetrics: {
-        heightCm: Number(form.heightCm) || null,
-        weightKg: Number(form.weightKg) || null,
-        chestCm: Number(form.chestCm) || null,
-        armCm: Number(form.armCm) || null,
-        waistCm: Number(form.waistCm) || null,
-        hipCm: Number(form.hipCm) || null,
-        legCm: Number(form.legCm) || null,
-      },
-    });
-
-    setForm({ ...initialForm, planId: selectedPlan.id });
   }
 
   function handleCancel() {
+    setEmailError("");
     onCancelEdit?.();
     setForm((current) => ({
       ...initialForm,
@@ -314,7 +355,7 @@ export default function ClientForm({ onCreate, onUpdate, onCancelEdit, editingMe
       <div className="border-b border-gray-200 pb-3 dark:border-gray-700">
         <h2 className="flex items-center gap-2.5 text-base font-bold uppercase text-emerald-600 dark:text-emerald-400">
           <UserPlusIcon />
-          {isEditing ? "Editar cliente" : "Crear cliente"}
+          {isEditing ? "Editar miembro" : "Crear miembro"}
         </h2>
         <p className="text-xs text-gray-500 dark:text-gray-400">
           {isEditing ? `Actualiza los datos de ${editingMember.fullName}.` : "Datos basicos."}
@@ -352,7 +393,7 @@ export default function ClientForm({ onCreate, onUpdate, onCancelEdit, editingMe
           <Field label="Fecha de nacimiento">
             <BirthDatePicker
               value={form.birthDate}
-              max={new Date().toISOString().slice(0, 10)}
+              max={todayIso()}
               onChange={(value) => updateField("birthDate", value)}
             />
           </Field>
@@ -369,17 +410,21 @@ export default function ClientForm({ onCreate, onUpdate, onCancelEdit, editingMe
         </div>
 
         <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="Peso kg">
-            <input
-              className={getInputClass(form.weightKg !== "")}
-              type="number"
-              min="0"
-              step="0.1"
-              value={form.weightKg}
-              onChange={(event) => updateField("weightKg", event.target.value)}
-              placeholder="68.5"
-            />
-          </Field>
+          {/* El peso es una medicion de Progreso, asi que al editar no se toca aqui.
+              La altura si se queda: Progreso no la registra y no cambia entrenando. */}
+          {!isEditing ? (
+            <Field label="Peso kg">
+              <input
+                className={getInputClass(form.weightKg !== "")}
+                type="number"
+                min="0"
+                step="0.1"
+                value={form.weightKg}
+                onChange={(event) => updateField("weightKg", event.target.value)}
+                placeholder="68.5"
+              />
+            </Field>
+          ) : null}
 
           <Field label="Altura cm">
             <input
@@ -408,7 +453,7 @@ export default function ClientForm({ onCreate, onUpdate, onCancelEdit, editingMe
             </div>
           </Field>
 
-          <Field label="Correo (opcional)">
+          <Field label="Correo">
             <div className="relative">
               <InputIcon>
                 <MailIcon />
@@ -418,14 +463,48 @@ export default function ClientForm({ onCreate, onUpdate, onCancelEdit, editingMe
                 type="email"
                 value={form.email}
                 onChange={(event) => updateField("email", event.target.value)}
-                placeholder="cliente@gym.com"
+                placeholder="miembro@gym.com"
               />
             </div>
+            {emailError ? (
+              <p className="mt-1 text-xs font-semibold text-rose-600 dark:text-rose-400">
+                {emailError}
+              </p>
+            ) : null}
           </Field>
         </div>
       </div>
 
-      <SectionHeading title="Biometria" subtitle="Medidas corporales del cliente." icon={<PulseIcon />} />
+      <SectionHeading
+        title="Biometria"
+        subtitle={
+          isEditing
+            ? "Las medidas se actualizan desde Progreso."
+            : "Medidas corporales del miembro. Quedan como su primera medicion."
+        }
+        icon={<PulseIcon />}
+      />
+      {isEditing ? (
+        <div className="mt-3 rounded-xl border border-gray-200 bg-gray-50/70 p-4 dark:border-gray-700 dark:bg-gray-800/40">
+          <p className="text-sm text-gray-500 dark:text-gray-400">
+            El peso y los perimetros ya no se editan aqui. Registra una medicion nueva en{" "}
+            <span className="font-semibold text-gray-700 dark:text-gray-200">Progreso</span> para actualizarlos: asi el
+            cambio queda fechado en el historial y en las graficas.
+          </p>
+          {onGoToProgress ? (
+            <button
+              type="button"
+              onClick={() => onGoToProgress(editingMember.memberId)}
+              className="mt-3 inline-flex h-10 items-center gap-2 rounded-full bg-emerald-500 px-4 text-sm font-semibold text-white shadow-sm shadow-emerald-500/30 transition hover:bg-emerald-600"
+            >
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="h-4 w-4" aria-hidden="true">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M3 12h3.5l2-6.5L12 18l2.5-6H21" />
+              </svg>
+              Registrar medicion en Progreso
+            </button>
+          ) : null}
+        </div>
+      ) : (
       <div className="mt-3 grid gap-4 sm:grid-cols-2">
         <Field label="Pecho cm">
           <input
@@ -482,10 +561,11 @@ export default function ClientForm({ onCreate, onUpdate, onCancelEdit, editingMe
           />
         </Field>
       </div>
+      )}
 
       <SectionHeading
         title="Membresia"
-        subtitle={isEditing ? "El plan no se puede modificar desde aqui." : "Selecciona el plan del cliente."}
+        subtitle={isEditing ? "El plan no se puede modificar desde aqui." : "Selecciona el plan del miembro."}
         icon={<IdCardIcon />}
       />
       {plans.length === 0 ? (
@@ -555,7 +635,7 @@ export default function ClientForm({ onCreate, onUpdate, onCancelEdit, editingMe
                 </div>
               ) : null}
             </div>
-            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            <div className="grid gap-4 sm:grid-cols-2">
               <Field label="Valor a pagar">
                 <div className="flex h-10 w-full items-center gap-2 rounded-md border border-gray-300 bg-gray-100 px-3 text-sm dark:border-gray-600 dark:bg-gray-800">
                   <span className="font-semibold text-gray-950 dark:text-gray-50">{formatCurrency(amountToPay)}</span>
@@ -577,40 +657,11 @@ export default function ClientForm({ onCreate, onUpdate, onCancelEdit, editingMe
                 </select>
               </Field>
 
-              <Field label="Estado del pago">
-                <div className="flex h-10 gap-2">
-                  {[
-                    { label: "Pagado", paid: true },
-                    { label: "Pendiente", paid: false },
-                  ].map((option) => {
-                    const isSelected = form.paymentPaid === option.paid;
-                    const selectedClass = option.paid
-                      ? "border-emerald-500 bg-emerald-500 text-white shadow-sm shadow-emerald-500/30"
-                      : "border-amber-500 bg-amber-500 text-white shadow-sm shadow-amber-500/30";
-                    return (
-                      <button
-                        key={option.label}
-                        type="button"
-                        onClick={() => updateField("paymentPaid", option.paid)}
-                        className={`h-10 flex-1 rounded-md border px-3 text-sm font-medium transition ${
-                          isSelected
-                            ? selectedClass
-                            : "border-gray-300 bg-white text-gray-600 hover:border-gray-400 dark:border-gray-600 dark:bg-gray-900 dark:text-gray-300"
-                        }`}
-                      >
-                        {option.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </Field>
             </div>
 
             <p className="mt-3 text-xs text-gray-500 dark:text-gray-400">
               {amountToPay > 0
-                ? form.paymentPaid
-                  ? `Se registrara un pago de ${formatCurrency(amountToPay)} en Finanzas.${discountPercent > 0 ? ` Incluye ${discountPercent}% de descuento sobre ${formatCurrency(basePrice)}.` : ""} No hace falta volver a registrarlo.`
-                  : `Quedaran ${formatCurrency(amountToPay)} en la cartera por cobrar.${discountPercent > 0 ? ` Incluye ${discountPercent}% de descuento sobre ${formatCurrency(basePrice)}.` : ""} No suma al ingreso hasta que se registre el pago.`
+                ? `Se registrara un pago de ${formatCurrency(amountToPay)} en Finanzas.${discountPercent > 0 ? ` Incluye ${discountPercent}% de descuento sobre ${formatCurrency(basePrice)}.` : ""} No hace falta volver a registrarlo.`
                 : discountPercent >= 100
                   ? "Con 100% de descuento no se cobra nada en la inscripcion."
                   : "Con valor en cero no se registra ningun cobro."}
@@ -632,9 +683,10 @@ export default function ClientForm({ onCreate, onUpdate, onCancelEdit, editingMe
         ) : null}
         <button
           type="submit"
-          className="shine-btn h-10 rounded-xl bg-emerald-500 px-5 text-sm font-semibold text-white shadow-md shadow-emerald-500/20 transition hover:-translate-y-0.5 hover:bg-emerald-600 hover:shadow-lg hover:shadow-emerald-500/30"
+          disabled={isSubmitting}
+          className="shine-btn h-10 rounded-xl bg-emerald-500 px-5 text-sm font-semibold text-white shadow-md shadow-emerald-500/20 transition hover:-translate-y-0.5 hover:bg-emerald-600 hover:shadow-lg hover:shadow-emerald-500/30 disabled:cursor-wait disabled:opacity-60"
         >
-          {isEditing ? "Guardar cambios" : "Finalizar registro"}
+          {isSubmitting ? "Guardando..." : isEditing ? "Guardar cambios" : "Finalizar registro"}
         </button>
       </div>
     </form>

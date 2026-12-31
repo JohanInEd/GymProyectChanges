@@ -12,21 +12,24 @@ namespace GymSaaS.API.Controllers;
 
 [ApiController]
 [Route("api/check-ins")]
-[Authorize(Policy = "TenantStaff")]
+[Authorize(Policy = "FrontDesk")]
 public sealed class CheckInController : ControllerBase
 {
     private readonly GymSaaSDbContext _dbContext;
     private readonly ITenantProvider _tenantProvider;
     private readonly IAttendanceMaintenanceService _attendanceMaintenance;
+    private readonly IGymClock _gymClock;
 
     public CheckInController(
         GymSaaSDbContext dbContext,
         ITenantProvider tenantProvider,
-        IAttendanceMaintenanceService attendanceMaintenance)
+        IAttendanceMaintenanceService attendanceMaintenance,
+        IGymClock gymClock)
     {
         _dbContext = dbContext;
         _tenantProvider = tenantProvider;
         _attendanceMaintenance = attendanceMaintenance;
+        _gymClock = gymClock;
     }
 
     private string? CurrentUserId => User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
@@ -79,7 +82,7 @@ public sealed class CheckInController : ControllerBase
             .ThenByDescending(subscription => subscription.CreatedAt)
             .FirstOrDefaultAsync(cancellationToken);
 
-        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var today = _gymClock.Today;
         var accessGranted = latestSubscription?.IsCurrentlyActive(today) == true;
         var reason = GetDecisionReason(latestSubscription, today);
         var checkedInAt = DateTimeOffset.UtcNow;

@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 const currency = new Intl.NumberFormat("es-CO", {
   style: "currency",
@@ -16,17 +16,68 @@ const emptyProduct = {
   minimumStock: "5",
 };
 
+const PRODUCTS_PER_PAGE = 10;
+
+/**
+ * La cantidad escrita a mano se guarda al salir del campo o con Enter, no en cada tecla. Antes escribir
+ * "150" mandaba 1, 15 y 150 como tres escrituras reales, y si la respuesta de "15" llegaba la ultima el
+ * campo se quedaba en 15.
+ */
+function StockInput({ product, onCommit }) {
+  const [draft, setDraft] = useState(String(product.stock));
+  const [isEditing, setIsEditing] = useState(false);
+
+  // Mientras nadie escribe, el campo sigue al servidor (los botones + y - lo cambian por fuera).
+  useEffect(() => {
+    if (!isEditing) {
+      setDraft(String(product.stock));
+    }
+  }, [product.stock, isEditing]);
+
+  function commit() {
+    setIsEditing(false);
+    const next = Math.max(0, Math.floor(Number(draft)));
+    if (draft === "" || Number.isNaN(next) || next === product.stock) {
+      setDraft(String(product.stock));
+      return;
+    }
+
+    onCommit(product.id, next);
+  }
+
+  return (
+    <input
+      type="number"
+      min="0"
+      value={draft}
+      onFocus={() => setIsEditing(true)}
+      onChange={(event) => setDraft(event.target.value)}
+      onBlur={commit}
+      onKeyDown={(event) => {
+        if (event.key === "Enter") {
+          event.preventDefault();
+          event.currentTarget.blur();
+        }
+      }}
+      className="h-9 w-16 rounded-xl border border-slate-200 bg-white px-2 text-center font-bold dark:border-slate-700 dark:bg-slate-950"
+      aria-label={`Cantidad de ${product.name}`}
+    />
+  );
+}
+
 export default function InventoryDashboard({
   products,
   canManageProducts,
   onSaveProduct,
   onDeleteProduct,
   onUpdateStock,
+  onAdjustStock,
 }) {
   const [form, setForm] = useState(emptyProduct);
   const [search, setSearch] = useState("");
   const [category, setCategory] = useState("Todas");
   const [feedback, setFeedback] = useState("");
+  const [productPage, setProductPage] = useState(1);
 
   const categories = useMemo(
     () => ["Todas", ...new Set(products.map((product) => product.category))],
@@ -47,6 +98,11 @@ export default function InventoryDashboard({
       return matchesCategory && matchesSearch;
     });
   }, [category, products, search]);
+
+  const totalProductPages = Math.max(1, Math.ceil(filteredProducts.length / PRODUCTS_PER_PAGE));
+  const currentProductPage = Math.min(Math.max(1, productPage), totalProductPages);
+  const productStartIndex = (currentProductPage - 1) * PRODUCTS_PER_PAGE;
+  const paginatedProducts = filteredProducts.slice(productStartIndex, productStartIndex + PRODUCTS_PER_PAGE);
 
   const totals = useMemo(
     () => ({
@@ -249,8 +305,8 @@ export default function InventoryDashboard({
           </form>
         ) : null}
 
-        <div className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white dark:border-slate-800 dark:bg-slate-900">
-          <div className="border-b border-slate-200 p-5 dark:border-slate-800">
+        <div className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-lg shadow-emerald-500/10 dark:border-slate-800 dark:bg-slate-900 dark:shadow-emerald-900/30">
+          <div className="border-b border-l-4 border-slate-200 border-l-emerald-500 p-5 dark:border-slate-800 dark:border-l-emerald-400">
             <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
               <div>
                 <h2 className="text-lg font-bold">Productos</h2>
@@ -264,7 +320,10 @@ export default function InventoryDashboard({
                   <input
                     type="search"
                     value={search}
-                    onChange={(event) => setSearch(event.target.value)}
+                    onChange={(event) => {
+                      setSearch(event.target.value);
+                      setProductPage(1);
+                    }}
                     className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm dark:border-slate-700 dark:bg-slate-950"
                     placeholder="Buscar producto o SKU"
                   />
@@ -273,7 +332,10 @@ export default function InventoryDashboard({
                   <span className="sr-only">Filtrar categoria</span>
                   <select
                     value={category}
-                    onChange={(event) => setCategory(event.target.value)}
+                    onChange={(event) => {
+                      setCategory(event.target.value);
+                      setProductPage(1);
+                    }}
                     className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm dark:border-slate-700 dark:bg-slate-950"
                   >
                     {categories.map((item) => <option key={item}>{item}</option>)}
@@ -285,9 +347,9 @@ export default function InventoryDashboard({
 
           <div className="overflow-x-auto">
             <table className="min-w-full text-sm">
-              <thead className="bg-slate-50 text-left text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:bg-slate-950/60">
+              <thead className="bg-transparent text-left text-[11px] font-bold uppercase tracking-wider text-slate-500">
                 <tr>
-                  <th className="px-5 py-3">Producto</th>
+                  <th className="border-l-4 border-l-emerald-500 px-5 py-3 dark:border-l-emerald-400">Producto</th>
                   <th className="px-5 py-3">Precio</th>
                   <th className="px-5 py-3">Existencias</th>
                   <th className="px-5 py-3">Estado</th>
@@ -295,7 +357,7 @@ export default function InventoryDashboard({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {filteredProducts.map((product) => {
+                {paginatedProducts.map((product) => {
                   const isLowStock = product.stock <= product.minimumStock;
                   return (
                     <tr key={product.id}>
@@ -308,28 +370,17 @@ export default function InventoryDashboard({
                         <div className="flex min-w-[148px] items-center gap-2">
                           <button
                             type="button"
-                            onClick={() => onUpdateStock(product.id, product.stock - 1)}
+                            onClick={() => onAdjustStock(product.id, -1)}
                             className="flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 text-lg font-semibold text-slate-600 transition hover:border-emerald-400 hover:text-emerald-600 disabled:cursor-not-allowed disabled:opacity-40 dark:border-slate-700 dark:text-slate-300"
                             disabled={product.stock === 0}
                             aria-label={`Restar una unidad de ${product.name}`}
                           >
                             -
                           </button>
-                          <input
-                            type="number"
-                            min="0"
-                            value={product.stock}
-                            onChange={(event) => {
-                              if (event.target.value !== "") {
-                                onUpdateStock(product.id, event.target.value);
-                              }
-                            }}
-                            className="h-9 w-16 rounded-xl border border-slate-200 bg-white px-2 text-center font-bold dark:border-slate-700 dark:bg-slate-950"
-                            aria-label={`Cantidad de ${product.name}`}
-                          />
+                          <StockInput product={product} onCommit={onUpdateStock} />
                           <button
                             type="button"
-                            onClick={() => onUpdateStock(product.id, product.stock + 1)}
+                            onClick={() => onAdjustStock(product.id, 1)}
                             className="flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 text-lg font-semibold text-slate-600 transition hover:border-emerald-400 hover:text-emerald-600 dark:border-slate-700 dark:text-slate-300"
                             aria-label={`Agregar una unidad de ${product.name}`}
                           >
@@ -375,7 +426,36 @@ export default function InventoryDashboard({
             <div className="px-5 py-10 text-center text-sm text-slate-500">
               No hay productos que coincidan con la busqueda.
             </div>
-          ) : null}
+          ) : (
+            <div className="flex flex-col items-center justify-between gap-3 border-t border-slate-200 bg-slate-50/50 px-5 py-3 sm:flex-row dark:border-slate-800 dark:bg-slate-950/30">
+              <span className="text-xs text-slate-500 dark:text-slate-400">
+                Mostrando <strong className="text-slate-700 dark:text-slate-200">{productStartIndex + 1}</strong> a{" "}
+                <strong className="text-slate-700 dark:text-slate-200">{productStartIndex + paginatedProducts.length}</strong> de{" "}
+                <strong className="text-slate-700 dark:text-slate-200">{filteredProducts.length}</strong> productos · Pagina{" "}
+                <strong className="text-slate-700 dark:text-slate-200">{currentProductPage}</strong> de{" "}
+                <strong className="text-slate-700 dark:text-slate-200">{totalProductPages}</strong>
+              </span>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setProductPage(currentProductPage - 1)}
+                  disabled={currentProductPage <= 1}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-sm transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                >
+                  ← Anterior
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setProductPage(currentProductPage + 1)}
+                  disabled={currentProductPage >= totalProductPages}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-sm transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                >
+                  Siguiente →
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       </div>
     </section>

@@ -1,6 +1,14 @@
-import { useEffect, useMemo, useState } from "react";
-import { setAuthToken as setApiAuthToken, setUnauthorizedHandler } from "./apiClient.js";
-import { getRoleLabel, hasPermission } from "./auth.js";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { resolveApiUrl, setAuthToken as setApiAuthToken, setUnauthorizedHandler } from "./apiClient.js";
+import { formatDate, todayIso, addDaysIso } from "./dates.js";
+import {
+  canAssignRoutines as canAssignRoutinesFor,
+  canAssignTrainers as canAssignTrainersFor,
+  canAuthorExercises as canAuthorExercisesFor,
+  canManageMachines as canManageMachinesFor,
+  getRoleLabel,
+  hasPermission,
+} from "./auth.js";
 import { login as authLogin, me as authMe, registerGym as authRegisterGym } from "./authApi.js";
 import {
   toAttendanceLog,
@@ -20,31 +28,42 @@ import {
 import {
   checkInApi,
   classesApi,
+  exercisesApi,
   financeApi,
   gymProfileApi,
   inventoryApi,
+  machinesApi,
+  mealPlansApi,
   membersApi,
   operationsApi,
   plansApi,
   progressApi,
+  routinesApi,
   staffApi,
 } from "./gymApi.js";
 import { clearSession, loadSession, saveSession } from "./session.js";
 import AccessManagement from "./components/AccessManagement.jsx";
-import AnalyticsDashboard from "./components/AnalyticsDashboard.jsx";
+import GymLogo from "./components/GymLogo.jsx";
 import AuthScreen from "./components/AuthScreen.jsx";
 import CheckInDashboard from "./components/CheckInDashboard.jsx";
 import ClassSchedule from "./components/ClassSchedule.jsx";
 import ClientForm from "./components/ClientForm.jsx";
+import ClientHome from "./components/ClientHome.jsx";
+import ExerciseLibrary from "./components/ExerciseLibrary.jsx";
 import FinancialDashboard from "./components/FinancialDashboard.jsx";
 import GymSetup from "./components/GymSetup.jsx";
 import InventoryDashboard from "./components/InventoryDashboard.jsx";
+import MachinesDashboard from "./components/MachinesDashboard.jsx";
 import MemberDetail from "./components/MemberDetail.jsx";
 import MemberProgress from "./components/MemberProgress.jsx";
 import MembersTable from "./components/MembersTable.jsx";
 import NotificationBell from "./components/NotificationBell.jsx";
 import OperationsDashboard from "./components/OperationsDashboard.jsx";
+import MemberAssessment from "./components/MemberAssessment.jsx";
+import MemberTrainingLog from "./components/MemberTrainingLog.jsx";
+import RoutineBuilder from "./components/RoutineBuilder.jsx";
 import Tabs from "./components/Tabs.jsx";
+import TrainerAssignment from "./components/TrainerAssignment.jsx";
 
 const dashboardSummary = {
   financialSummary: {
@@ -188,6 +207,8 @@ const dashboardSummary = {
       email: "laura@example.com",
       phone: "+57 300 111 2233",
       gender: "female",
+      birthDate: "1996-04-12",
+      age: 30,
       planName: "VIP",
       startDate: "2026-05-20",
       endDate: "2026-07-20",
@@ -209,6 +230,8 @@ const dashboardSummary = {
       email: "carlos@example.com",
       phone: "+57 301 555 4488",
       gender: "male",
+      birthDate: "1991-11-03",
+      age: 34,
       planName: "Mensual",
       startDate: "2026-05-09",
       endDate: "2026-06-07",
@@ -230,6 +253,8 @@ const dashboardSummary = {
       email: "andres@example.com",
       phone: "+57 302 777 9911",
       gender: "male",
+      birthDate: "1988-07-21",
+      age: 38,
       planName: "Mensual",
       startDate: "2026-04-01",
       endDate: "2026-05-01",
@@ -255,6 +280,7 @@ const initialGymProfile = {
   adminEmail: "admin@powerhousegym.com",
   adminPhone: "+57 300 000 0000",
   adminRole: "Propietario",
+  logoUrl: "",
 };
 
 const emptyFinancialSummary = {
@@ -548,6 +574,26 @@ function getTrialEndDate() {
   return trialEnd.toISOString();
 }
 
+// Nombre de cada seccion en el aviso de carga fallida (ver trackSync).
+const syncSliceLabels = {
+  members: "Miembros",
+  finance: "Finanzas",
+  plans: "Planes",
+  classes: "Clases",
+  classCatalog: "Catalogo de clases",
+  products: "Inventario",
+  progress: "Progreso",
+  operations: "Operaciones",
+  machines: "Maquinas",
+  exercises: "Ejercicios",
+  exercisePresets: "Catalogo sugerido",
+  routines: "Rutinas",
+  mealPlans: "Planes de alimentacion",
+  attendance: "Check-in",
+  staff: "Usuarios",
+  gymProfile: "Configuracion",
+};
+
 function toLocalUser(authUser) {
   return {
     id: authUser.id,
@@ -574,6 +620,10 @@ export default function App() {
   const [authToken, setAuthToken] = useState(null);
   const [isRestoringSession, setIsRestoringSession] = useState(() => Boolean(loadSession()));
   const [apiError, setApiError] = useState(null);
+  // Secciones cuya ultima lectura fallo ({ members: "mensaje", ... }) y si la carga inicial sigue en
+  // curso. Ver trackSync.
+  const [syncIssues, setSyncIssues] = useState({});
+  const [isWorkspaceLoading, setIsWorkspaceLoading] = useState(false);
   const [workspaceId, setWorkspaceId] = useState("gym-demo");
   const [onboarding, setOnboarding] = useState({
     status: "active",
@@ -589,7 +639,17 @@ export default function App() {
   // Registrar un cliente ya no cambia de pestana, asi que este aviso es la unica
   // confirmacion de que se guardo: sin el, el formulario se limpia y no pasa nada mas.
   const [memberCreatedNotice, setMemberCreatedNotice] = useState(null);
+  const [noticeVisible, setNoticeVisible] = useState(false);
   const [activeTab, setActiveTab] = useState("clients");
+  const [registrationTab, setRegistrationTab] = useState("form");
+  // La ficha del miembro va debajo de la tabla de "Usuarios registrados": al elegir una fila se baja
+  // hasta ella, porque con la tabla paginada la ficha queda fuera de la pantalla.
+  const memberProfileRef = useRef(null);
+  const [profileSection, setProfileSection] = useState("membership"); // "membership" | "progress"
+
+  function scrollToMemberProfile() {
+    requestAnimationFrame(() => memberProfileRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
+  }
   const [financeIntent, setFinanceIntent] = useState(null);
   const [isSettingsView, setIsSettingsView] = useState(false);
   const [membershipFilter, setMembershipFilter] = useState("all");
@@ -603,31 +663,80 @@ export default function App() {
   const [budgets, setBudgets] = useState(initialBudgets);
   const [equipment, setEquipment] = useState(initialEquipment);
   const [shifts, setShifts] = useState(initialShifts);
+  // Dominio de entrenamiento. Maquinas, rutinas y el catalogo sugerido siguen siendo solo de backend
+  // y arrancan vacios en una cuenta demo. La biblioteca de ejercicios es la excepcion: se puede
+  // crear en demo para probar la aplicacion, con los archivos viviendo como blob: en la pestana
+  // (ver saveDemoExercise).
+  const [machines, setMachines] = useState([]);
+  const [exercises, setExercises] = useState([]);
+  const [exercisePresets, setExercisePresets] = useState([]);
+  const [routines, setRoutines] = useState([]);
+  const [mealPlans, setMealPlans] = useState([]);
   const [products, setProducts] = useState(initialProducts);
   const [progressRecords, setProgressRecords] = useState(initialProgressRecords);
   const [progressGoals, setProgressGoals] = useState(initialProgressGoals);
   const [progressNotes, setProgressNotes] = useState(initialProgressNotes);
   const isDarkMode = theme === "dark";
+  // El servidor ya le devuelve al entrenador solo sus miembros asignados; esto solo cambia como se
+  // nombra y se presenta esa lista.
+  const isTrainer = currentUser?.role === "trainer";
+  // El perfil del miembro (debajo de "Usuarios registrados") junta lo que eran las pestanas Miembros
+  // y Progreso. Recepcion ve solo la membresia, el entrenador solo el progreso, y propietario y
+  // administrador eligen la seccion.
+  const canSeeMembership = hasPermission(currentUser, "membership");
+  const canSeeProgress = hasPermission(currentUser, "progress");
+  // "Entrenamientos": lo que el socio hizo serie por serie. Lo ve quien prescribe (propietario,
+  // administrador y entrenador, este solo de sus socios) y solo con datos reales.
+  const canSeeTrainingLog = Boolean(authToken) && canAssignRoutinesFor(currentUser);
+  const profileSections = [
+    canSeeMembership ? ["membership", "Membresia"] : null,
+    canSeeProgress ? ["progress", "Progreso"] : null,
+    canSeeTrainingLog ? ["training", "Seguimiento"] : null,
+    // Datos de salud: los mismos roles que el seguimiento (recepcion no), y el servidor exige ademas la
+    // autorizacion del socio.
+    canSeeTrainingLog ? ["assessment", "Evaluacion"] : null,
+  ].filter(Boolean);
+  const activeProfileSection = profileSections.some(([id]) => id === profileSection)
+    ? profileSection
+    : profileSections[0]?.[0];
+  // Repartir socios entre entrenadores: propietario y administrador (politica GymAdmin).
+  const canAssignTrainers = canAssignTrainersFor(currentUser);
+  // Programar, borrar clases y editar el catalogo es de propietario y administracion; el entrenador
+  // y recepcion solo reservan cupos.
+  const canManageClasses = currentUser?.role === "owner" || currentUser?.role === "admin";
   const navigationItems = useMemo(
     () =>
       [
-        { id: "finance", label: "Finanzas", permission: "finance" },
-        { id: "analytics", label: "Analitica", permission: "analytics" },
+        // El orden agrupa por como se usa el dia a dia: primero la atencion al miembro (registrarlo,
+        // consultarlo, dejarlo entrar, medirlo, agendarlo, prescribirle), luego el inventario, y al
+        // final lo administrativo — el dinero y las operaciones internas.
+        { id: "clients", label: isTrainer ? "Mis miembros" : "Registro", permission: "clients" },
         { id: "checkin", label: "Check-in", permission: "checkin" },
-        { id: "clients", label: "Registro", permission: "clients" },
-        { id: "membership", label: "Clientes", permission: "membership" },
-        { id: "progress", label: "Progreso", permission: "progress" },
         { id: "classes", label: "Clases", permission: "classes" },
+        { id: "routines", label: "Rutinas", permission: "routines" },
         { id: "inventory", label: "Inventario", permission: "inventory" },
+        { id: "finance", label: "Finanzas", permission: "finance" },
         { id: "operations", label: "Operaciones", permission: "operations" },
       ].filter((item) => hasPermission(currentUser, item.permission)),
     [currentUser],
   );
+  // Maquinas y Ejercicios viven aqui, no en el workspace: son el catalogo de lo que el gimnasio
+  // tiene, se monta una vez y luego se consulta desde Rutinas, no algo que se atienda a diario como
+  // el check-in o las clases.
+  //
+  // 🔴 Ojo con los permisos al tocar esta lista: no todos los que entran aqui tienen "setup".
+  // Recepcion llega por "machines" y el entrenador por "machines"/"exercises", asi que el boton de
+  // engranaje se abre cuando hay *alguna* pestana de esta seccion, no cuando hay permiso de
+  // configuracion. Con la condicion anterior, mover estas dos aqui le habria quitado las maquinas a
+  // recepcion y las maquinas y los ejercicios al entrenador, sin quitarles el permiso: simplemente no
+  // habrian tenido por donde entrar.
   const settingsNavigationItems = useMemo(
     () =>
       [
         { id: "setup", label: "Configuracion", permission: "setup" },
         { id: "access", label: "Usuarios", permission: "users" },
+        { id: "machines", label: "Maquinas", permission: "machines" },
+        { id: "exercises", label: "Ejercicios", permission: "exercises" },
       ].filter((item) => hasPermission(currentUser, item.permission)),
     [currentUser],
   );
@@ -637,40 +746,46 @@ export default function App() {
       title: "Panel financiero",
       description: "Controla el rendimiento y los movimientos de tu negocio.",
     },
-    analytics: {
-      eyebrow: "Inteligencia del negocio",
-      title: "Analitica avanzada",
-      description: "Entiende crecimiento, retencion, ingresos y patrones de asistencia.",
-    },
-    clients: {
-      eyebrow: "Comunidad",
-      title: "Registro de clientes",
-      description: "Administra perfiles, planes y progreso de tus miembros.",
-    },
+    clients: isTrainer
+      ? {
+          eyebrow: "Comunidad",
+          title: "Mis miembros",
+          description: "Consulta los miembros que tienes asignados y registra su progreso.",
+        }
+      : {
+          eyebrow: "Comunidad",
+          title: "Registro de miembros",
+          description: "Administra perfiles, planes y progreso de tus miembros.",
+        },
     checkin: {
       eyebrow: "Control de acceso",
       title: "Check-in",
       description: "Valida entradas y monitorea la ocupacion del gimnasio.",
     },
-    membership: {
-      eyebrow: "Suscripciones",
-      title: "Clientes",
-      description: "Revisa vencimientos y actualiza periodos de servicio.",
-    },
-    progress: {
-      eyebrow: "Evolucion del cliente",
-      title: "Seguimiento de progreso",
-      description: "Registra medidas, objetivos y observaciones de entrenamiento.",
-    },
     classes: {
       eyebrow: "Agenda y capacidad",
       title: "Clases y reservas",
-      description: "Programa sesiones y reserva cupos para los clientes.",
+      description: "Registra las clases del gimnasio, programa sesiones y reserva cupos para los miembros.",
     },
     inventory: {
       eyebrow: "Productos y ventas",
       title: "Inventario",
       description: "Controla productos, precios, existencias y alertas de reposicion.",
+    },
+    machines: {
+      eyebrow: "Sala de entrenamiento",
+      title: "Maquinas",
+      description: "Registra codigo interno, zona, unidades y estado de cada maquina.",
+    },
+    exercises: {
+      eyebrow: "Sala de entrenamiento",
+      title: "Biblioteca de ejercicios",
+      description: "Crea ejercicios con imagen, animacion, instrucciones y maquina asociada.",
+    },
+    routines: {
+      eyebrow: "Sala de entrenamiento",
+      title: "Rutinas",
+      description: "Asigna ejercicios a cada socio para hoy, una semana o un mes.",
     },
     operations: {
       eyebrow: "Administracion interna",
@@ -718,13 +833,38 @@ export default function App() {
   function reviewExpiringMember(memberId) {
     setMembershipFilter("ExpiringSoon");
     setSelectedMemberId(memberId);
-    setActiveTab("membership");
+    setActiveTab("clients");
+    setProfileSection("membership");
+    setRegistrationTab("list");
   }
 
   useEffect(() => {
     document.documentElement.classList.toggle("dark", isDarkMode);
     localStorage.setItem("gym-theme", theme);
   }, [isDarkMode, theme]);
+
+  // El fundido al cambiar de pestana se anima aqui y no con `key={activeTab}` en el contenedor.
+  // 🔴 Aquella key volvia a montar TODO el contenido en cada cambio de pestana, incluida la pestana
+  // Rutinas que se deja montada (oculta) a proposito: el borrador de la rutina, el buscador y los
+  // filtros se perdian igual al salir y volver. Animar el elemento existente da el mismo efecto sin
+  // destruir el estado de nadie. El primer montaje lo sigue animando la clase .app-content del CSS.
+  const contentRef = useRef(null);
+  const previousTabRef = useRef(activeTab);
+  useEffect(() => {
+    if (previousTabRef.current === activeTab) {
+      return;
+    }
+    previousTabRef.current = activeTab;
+
+    const element = contentRef.current;
+    if (!element || typeof element.animate !== "function") {
+      return;
+    }
+    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+      return;
+    }
+    element.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 320, easing: "ease-out" });
+  }, [activeTab]);
 
   // Restore a saved backend session so a refresh no longer logs the user out. The stored token is
   // re-validated against the API before it is trusted. Demo accounts are local-only shortcuts with
@@ -785,8 +925,29 @@ export default function App() {
   useEffect(() => {
     if (activeTab !== "clients") {
       setMemberCreatedNotice(null);
+      setNoticeVisible(false);
     }
   }, [activeTab]);
+
+  // Desvanece el aviso de "Usuario registrado" tras 3 segundos y lo desmonta tras 3.5 segundos.
+  useEffect(() => {
+    if (!memberCreatedNotice) {
+      setNoticeVisible(false);
+      return;
+    }
+    setNoticeVisible(true);
+    const fadeTimer = setTimeout(() => {
+      setNoticeVisible(false);
+    }, 3000);
+    const removeTimer = setTimeout(() => {
+      setMemberCreatedNotice(null);
+    }, 3500);
+
+    return () => {
+      clearTimeout(fadeTimer);
+      clearTimeout(removeTimer);
+    };
+  }, [memberCreatedNotice]);
 
   // ---- Backend-backed workspace loading ----
   // Demo accounts stay on the local mock data; every real (token-backed) gym reads and writes
@@ -806,32 +967,56 @@ export default function App() {
     return true;
   }
 
+  // Que secciones no se pudieron leer en la ultima carga, con su nombre para el aviso. Antes un fallo
+  // (500, timeout, 403) dejaba la seccion en blanco sin decir nada: Finanzas mostraba $0 bajo un
+  // "Datos sincronizados" verde, indistinguible de un gimnasio sin datos.
+  function trackSync(slice, result) {
+    // Un 401 ya cierra la sesion por su cuenta (apiClient); no es una seccion que reintentar.
+    if (result.status === 401) {
+      return result.ok;
+    }
+
+    setSyncIssues((current) => {
+      if (result.ok) {
+        if (!(slice in current)) return current;
+        const { [slice]: _removed, ...rest } = current;
+        return rest;
+      }
+
+      return { ...current, [slice]: result.message || "Error desconocido" };
+    });
+    return result.ok;
+  }
+
   async function refreshMembers() {
     const result = await membersApi.list();
-    if (result.ok) {
+    if (trackSync("members", result)) {
       const mapped = result.data.map(toMember);
       setMembers(mapped);
       setSelectedMemberId((current) => current || mapped[0]?.memberId);
     }
   }
 
-  async function refreshFinance() {
+  // Finanzas, Operaciones, Inventario y Check-in solo los lee quien tiene la pestana: el servidor
+  // responde 403 a los demas, y ese 403 no es un fallo de carga que haya que anunciar.
+  async function refreshFinance(user = currentUser) {
+    if (!hasPermission(user, "finance")) return;
     const result = await financeApi.summary();
-    if (result.ok) {
+    if (trackSync("finance", result)) {
       setFinancialSummary(toFinancialSummary(result.data));
     }
   }
 
   async function refreshPlans() {
     const result = await plansApi.list();
-    if (result.ok) {
+    if (trackSync("plans", result)) {
       setPlans(result.data.map(toPlan));
     }
   }
 
   async function refreshClasses() {
     const result = await classesApi.list();
-    if (result.ok) {
+    if (trackSync("classes", result)) {
       setClasses(result.data.map(toGymClass));
       setReservations(toReservations(result.data));
     }
@@ -839,46 +1024,87 @@ export default function App() {
 
   async function refreshClassCatalog() {
     const result = await classesApi.listTemplates();
-    if (result.ok) {
+    if (trackSync("classCatalog", result)) {
       setClassCatalog(result.data.map(toClassTemplate));
     }
   }
 
-  async function refreshProducts() {
+  async function refreshProducts(user = currentUser) {
+    if (!hasPermission(user, "inventory")) return;
     const result = await inventoryApi.list();
-    if (result.ok) {
+    if (trackSync("products", result)) {
       setProducts(result.data.map(toProduct));
     }
   }
 
   async function refreshProgress() {
     const result = await progressApi.all();
-    if (result.ok) {
+    if (trackSync("progress", result)) {
       setProgressRecords(result.data.records || []);
       setProgressGoals(result.data.goals || []);
       setProgressNotes(result.data.notes || []);
     }
   }
 
-  async function refreshOperations() {
+  async function refreshOperations(user = currentUser) {
+    if (!hasPermission(user, "operations")) return;
     const result = await operationsApi.all();
-    if (result.ok) {
+    if (trackSync("operations", result)) {
       setBudgets((result.data.budgets || []).map(toBudget));
       setEquipment((result.data.equipment || []).map(toEquipment));
       setShifts((result.data.shifts || []).map(toShift));
     }
   }
 
-  async function refreshAttendance() {
+  async function refreshMachines() {
+    const result = await machinesApi.list();
+    if (trackSync("machines", result)) {
+      setMachines(result.data);
+    }
+  }
+
+  async function refreshExercises() {
+    const result = await exercisesApi.list();
+    if (trackSync("exercises", result)) {
+      setExercises(result.data);
+    }
+  }
+
+  // El catalogo sugerido en si es constante, pero cada ficha viene marcada con si este gimnasio ya la
+  // tiene, asi que hay que releerlo cuando la biblioteca cambia.
+  async function refreshExercisePresets() {
+    const result = await exercisesApi.presets();
+    if (trackSync("exercisePresets", result)) {
+      setExercisePresets(result.data);
+    }
+  }
+
+  async function refreshRoutines() {
+    const result = await routinesApi.list();
+    if (trackSync("routines", result)) {
+      setRoutines(result.data);
+    }
+  }
+
+  async function refreshMealPlans() {
+    const result = await mealPlansApi.list();
+    if (trackSync("mealPlans", result)) {
+      setMealPlans(result.data);
+    }
+  }
+
+  // Check-in lo usa la pestana de Check-in y el analisis de Finanzas (hora pico).
+  async function refreshAttendance(user = currentUser) {
+    if (!hasPermission(user, "checkin") && !hasPermission(user, "finance")) return;
     const result = await checkInApi.recent(50);
-    if (result.ok) {
+    if (trackSync("attendance", result)) {
       setAttendanceLogs(result.data.map(toAttendanceLog));
     }
   }
 
   async function refreshStaff(gymId) {
     const result = await staffApi.list();
-    if (result.ok && gymId) {
+    if (trackSync("staff", result) && gymId) {
       const apiUsers = result.data.map((item) => toStaffUser(item, gymId));
       setUsers((current) => [...current.filter((item) => item.gymId !== gymId), ...apiUsers]);
     }
@@ -886,7 +1112,7 @@ export default function App() {
 
   async function refreshGymProfile() {
     const result = await gymProfileApi.get();
-    if (result.ok) {
+    if (trackSync("gymProfile", result)) {
       setGymProfile(toGymProfile(result.data));
       setOnboarding({
         status: result.data.approvalStatus === "Approved" ? "active" : "pending_approval",
@@ -899,22 +1125,39 @@ export default function App() {
   }
 
   async function refreshFromApi(user) {
-    await Promise.all([
-      refreshMembers(),
-      refreshPlans(),
-      refreshFinance(),
-      refreshProducts(),
-      refreshClasses(),
-      refreshClassCatalog(),
-      refreshProgress(),
-      refreshOperations(),
-      refreshAttendance(),
-      refreshStaff(user?.gymId),
-      refreshGymProfile(),
-    ]);
+    setSyncIssues({});
+    setIsWorkspaceLoading(true);
+    try {
+      await Promise.all([
+        refreshMembers(),
+        refreshPlans(),
+        refreshFinance(user),
+        refreshProducts(user),
+        refreshClasses(),
+        refreshClassCatalog(),
+        refreshProgress(),
+        refreshOperations(user),
+        refreshMachines(),
+        refreshExercises(),
+        refreshAttendance(user),
+        refreshStaff(user?.gymId),
+        refreshGymProfile(),
+        // Rutinas y catalogo sugerido solo los alcanza quien puede prescribir (politica TrainingAuthor:
+        // propietario, administrador y entrenador). Para recepcion son 403, y ese 403 acabaria en el
+        // banner rojo de error nada mas entrar — el mismo problema que ya obligo a que el socio no pase
+        // por aqui (ver signInLocalUser).
+        ...(canAssignRoutinesFor(user)
+          ? [refreshRoutines(), refreshMealPlans(), refreshExercisePresets()]
+          : []),
+      ]);
+    } finally {
+      setIsWorkspaceLoading(false);
+    }
   }
 
   function loadWorkspace(user, registeredGymOverride = null) {
+    setSyncIssues({});
+
     if (user.gymId === "gym-demo") {
       setGymProfile(initialGymProfile);
       setOnboarding({
@@ -939,6 +1182,14 @@ export default function App() {
       setProgressRecords(initialProgressRecords);
       setProgressGoals(initialProgressGoals);
       setProgressNotes(initialProgressNotes);
+      // El dominio de entrenamiento arranca vacio: no hay archivos falsos que sembrar y la imagen del
+      // ejercicio es obligatoria. La biblioteca ya no se queda asi, porque en demo se pueden crear
+      // ejercicios a mano; las otras tres pantallas explican que estan vacias.
+      setMachines([]);
+      setExercises([]);
+      setExercisePresets([]);
+      setRoutines([]);
+      setMealPlans([]);
     } else {
       const registeredGym =
         registeredGymOverride || registeredGyms.find((gym) => gym.id === user.gymId);
@@ -963,6 +1214,11 @@ export default function App() {
       setProgressRecords([]);
       setProgressGoals([]);
       setProgressNotes([]);
+      setMachines([]);
+      setExercises([]);
+      setExercisePresets([]);
+      setRoutines([]);
+      setMealPlans([]);
 
       // Fill in from the API. A freshly registered gym has no rows yet, so it simply stays
       // empty: that is the clean-workspace behaviour, now backed by real data.
@@ -973,6 +1229,16 @@ export default function App() {
   }
 
   function signInLocalUser(user) {
+    // El socio no tiene workspace de gestion que cargar. Si cayera en loadWorkspace, refreshFromApi
+    // dispararia sus 11 llamadas de staff, que para su token son 403, y lo primero que veria al
+    // entrar seria el banner rojo de error. Su pantalla se pinta sola desde /api/me/summary.
+    // Este es el unico punto por el que se entra, asi que cubre tanto el login como el restablecer
+    // la sesion guardada.
+    if (user.role === "client") {
+      setCurrentUser(user);
+      return;
+    }
+
     if (workspaceId !== user.gymId) {
       loadWorkspace(user);
     }
@@ -985,7 +1251,8 @@ export default function App() {
     setActiveTab(firstTab?.id || "clients");
   }
 
-  async function handleLogin(email, password) {
+  // gymCode solo viene de la pestana "Miembro" del login; el personal lo manda nulo.
+  async function handleLogin(email, password, gymCode = null) {
     // Demo accounts and in-session-created staff (frontend.js `handleCreateUser`) are local-only
     // mock records with a plaintext `password` field and never reach the backend. Any account with
     // no local `password` (e.g. a real registered gym owner) authenticates against the real API.
@@ -1009,7 +1276,7 @@ export default function App() {
 
     let result;
     try {
-      result = await authLogin(email, password);
+      result = await authLogin(email, password, gymCode);
     } catch {
       return { ok: false, message: "No se pudo conectar con el servidor. Intenta de nuevo." };
     }
@@ -1072,6 +1339,16 @@ export default function App() {
     setApiAuthToken(result.token);
     saveSession(result.token, result.user);
     setAuthToken(result.token);
+
+    if (form.logoFile) {
+      const logoResult = await gymProfileApi.uploadLogo(form.logoFile);
+      if (logoResult.ok && logoResult.data?.logoUrl) {
+        registeredGym.profile.logoUrl = resolveApiUrl(logoResult.data.logoUrl);
+      } else if (!logoResult.ok) {
+        setApiError("El gimnasio se creo, pero no se pudo subir el logo. Puedes subirlo desde Configuracion.");
+      }
+    }
+
     loadWorkspace(owner, registeredGym);
     setCurrentUser(owner);
     setActiveTab("setup");
@@ -1084,6 +1361,18 @@ export default function App() {
     setApiAuthToken(null);
     setAuthToken(null);
     setCurrentUser(null);
+    // Sin esto, quien cerraba sesion desde Configuracion dejaba la vista activa para el siguiente que
+    // entrara en este navegador, que empezaba dentro de una seccion que quiza ni le corresponde.
+    setIsSettingsView(false);
+    // 🔴 Olvidar el workspace cargado. signInLocalUser solo recarga cuando cambia el gimnasio, asi que
+    // con el id puesto, el siguiente que entraba al MISMO gimnasio en este navegador heredaba los datos
+    // de la sesion anterior: un entrenador veia en "Mis miembros" la lista completa que habia cargado
+    // el propietario (socios que no son suyos), y el propietario la lista recortada del entrenador.
+    // Con null, el proximo inicio de sesion pasa por loadWorkspace, que vacia todo y lo pide de nuevo
+    // con el token y el rol de quien entra. Los avisos tambien eran de la persona anterior.
+    setWorkspaceId(null);
+    setApiError(null);
+    setSyncIssues({});
   }
 
   async function handleCreateUser(user) {
@@ -1147,11 +1436,11 @@ export default function App() {
     }
 
     if (member.status === "Suspended") {
-      return { ok: false, message: "La mensualidad del cliente esta suspendida." };
+      return { ok: false, message: "La mensualidad del miembro esta suspendida." };
     }
 
     if (member.status === "Expired" || member.daysToExpire < 0) {
-      return { ok: false, message: "La mensualidad del cliente esta vencida." };
+      return { ok: false, message: "La mensualidad del miembro esta vencida." };
     }
 
     if (isBackendSession) {
@@ -1202,15 +1491,15 @@ export default function App() {
     const member = members.find((item) => item.memberId === memberId);
 
     if (!gymClass || !member) {
-      return { ok: false, message: "Selecciona una clase y un cliente validos." };
+      return { ok: false, message: "Selecciona una clase y un miembro validos." };
     }
 
     if (member.status === "Suspended") {
-      return { ok: false, message: "La mensualidad del cliente esta suspendida." };
+      return { ok: false, message: "La mensualidad del miembro esta suspendida." };
     }
 
     if (member.status === "Expired" || member.daysToExpire < 0) {
-      return { ok: false, message: "La mensualidad del cliente esta vencida." };
+      return { ok: false, message: "La mensualidad del miembro esta vencida." };
     }
 
     const activeReservations = reservations.filter(
@@ -1218,7 +1507,7 @@ export default function App() {
     );
 
     if (activeReservations.some((item) => item.memberId === memberId)) {
-      return { ok: false, message: "El cliente ya tiene un cupo en esta clase." };
+      return { ok: false, message: "El miembro ya tiene un cupo en esta clase." };
     }
 
     if (activeReservations.length >= gymClass.capacity) {
@@ -1255,9 +1544,9 @@ export default function App() {
 
     if (isBackendSession) {
       const result = await classesApi.cancelReservation(reservationId);
-      if (result.ok) {
-        await refreshClasses();
-      }
+      if (!reportApiError(result)) return;
+
+      await refreshClasses();
       return;
     }
 
@@ -1266,12 +1555,219 @@ export default function App() {
     );
   }
 
+  // Borra la clase programada y, con ella, sus reservas. Solo propietario y administracion: el
+  // servidor lo exige igual, esto solo evita ofrecer un boton que fallaria.
+  async function handleDeleteClass(classId) {
+    if (!canManageClasses) {
+      return false;
+    }
+
+    if (isBackendSession) {
+      const result = await classesApi.remove(classId);
+      if (!reportApiError(result)) return false;
+
+      await refreshClasses();
+      return true;
+    }
+
+    setClasses((current) => current.filter((item) => item.id !== classId));
+    setReservations((current) => current.filter((item) => item.classId !== classId));
+    return true;
+  }
+
+  // ---- Asignacion de socios a entrenadores ---------------------------------------------------
+  // Ya no es estado en memoria: se guarda en Members.TrainerId, asi que sobrevive al refresco y la
+  // ve todo el personal. Los entrenadores son usuarios reales del gimnasio con rol Entrenador, no
+  // seis etiquetas fijas. Solo propietario y administrador escriben (politica GymAdmin).
+
+  // Los usuarios con rol Entrenador de este gimnasio, que es lo que las pantallas ofrecen. Se calcula
+  // antes del `return` que muestra el login, asi que currentUser todavia puede ser nulo.
+  const currentGymId = currentUser?.gymId;
+  const gymTrainers = useMemo(
+    () =>
+      users
+        .filter((user) => user.gymId === currentGymId && user.role === "trainer" && user.active)
+        .map((user) => ({ id: user.id, name: user.name }))
+        .sort((a, b) => a.name.localeCompare(b.name)),
+    [users, currentGymId],
+  );
+
+  async function assignTrainer(trainerId, memberIds) {
+    if (!canAssignTrainersFor(currentUser)) {
+      return { ok: false, message: "Solo el propietario o un administrador pueden asignar entrenadores." };
+    }
+
+    if (isBackendSession) {
+      const result = await membersApi.assignTrainer(trainerId, memberIds);
+      if (!result.ok) {
+        return { ok: false, message: result.message };
+      }
+
+      await refreshMembers();
+      return { ok: true };
+    }
+
+    // Cuentas demo: no hay backend, asi que la asignacion se refleja sobre los miembros en memoria.
+    // Se pierde al recargar, igual que el resto de los datos de una cuenta demo.
+    const trainerName = gymTrainers.find((trainer) => trainer.id === trainerId)?.name || "";
+    setMembers((current) =>
+      current.map((member) =>
+        memberIds.includes(member.memberId) ? { ...member, trainerId, trainerName } : member,
+      ),
+    );
+    return { ok: true };
+  }
+
+  const handleAssignMembersToTrainer = (trainerId, memberIds) => assignTrainer(trainerId, memberIds);
+
+  const handleUnassignMemberTrainer = (memberId) => assignTrainer(null, [memberId]);
+
+  /**
+   * Habilita la entrada del socio a la app desde su ficha. Devuelve el correo con el que entra y el
+   * codigo del gimnasio, que es lo que recepcion tiene que dictarle.
+   *
+   * La contrasena la escribe quien atiende, no se genera aqui: es la que va a leerle al socio en voz
+   * alta, y una cadena aleatoria seria imposible de dictar. Del lado del servidor solo se guarda su
+   * hash, asi que despues no hay forma de volver a consultarla — para eso este mismo boton la vuelve
+   * a emitir.
+   */
+  async function handleGrantMemberAccess(memberId, password) {
+    if (!hasPermission(currentUser, "membership")) {
+      return { ok: false, message: "Tu rol no puede habilitar el acceso de un socio." };
+    }
+
+    if (!isBackendSession) {
+      return { ok: false, message: "El acceso del socio necesita una cuenta real, no una cuenta demo." };
+    }
+
+    const result = await membersApi.grantAccess(memberId, password);
+    if (!result.ok) {
+      // El servidor explica el caso concreto (sin correo en la ficha, correo ya tomado por otra
+      // cuenta) mucho mejor de lo que se puede adivinar aqui.
+      return { ok: false, message: result.message };
+    }
+
+    return { ok: true, ...result.data };
+  }
+
+  // ---- Rutinas -------------------------------------------------------------------------------
+
+  async function handleSaveRoutine(routine) {
+    if (!canAssignRoutinesFor(currentUser)) {
+      return { ok: false, message: "Tu rol no puede asignar rutinas." };
+    }
+
+    if (!isBackendSession) {
+      return { ok: false, message: "Las rutinas necesitan una cuenta real, no una cuenta demo." };
+    }
+
+    const result = await routinesApi.create(routine);
+    if (!result.ok) {
+      return { ok: false, message: result.message };
+    }
+
+    await refreshRoutines();
+
+    // El socio solo ve las rutinas que cubren hoy (ClientController pide onlyCurrent), asi que
+    // decir "ya la ve" en una rutina planificada para la semana que viene era falso — y la tarjeta
+    // que aparece justo debajo lo desmentia en el acto con la etiqueta "Fuera de fecha".
+    const firstDay = [...(routine.days ?? [])].sort()[0];
+    const startsToday = !firstDay || firstDay === todayIso();
+
+    return {
+      ok: true,
+      message: startsToday
+        ? "Rutina asignada. El socio ya la ve en su app."
+        : `Rutina asignada. El socio la vera el ${formatDate(firstDay)}.`,
+    };
+  }
+
+  async function handleDeleteRoutine(routineId) {
+    if (!canAssignRoutinesFor(currentUser) || !isBackendSession) {
+      return { ok: false, message: "" };
+    }
+
+    const result = await routinesApi.remove(routineId);
+    if (!result.ok) {
+      return { ok: false, message: result.message };
+    }
+
+    await refreshRoutines();
+    return { ok: true, message: "Rutina retirada." };
+  }
+
+  // ---- Planes de alimentacion ----------------------------------------------------------------
+  // Mismo permiso que las rutinas: quien puede prescribir el entrenamiento prescribe la dieta. Se
+  // asignan desde la misma pantalla y con el mismo calendario, pero son filas aparte, asi que quitar
+  // una rutina no se lleva por delante la dieta de esos dias.
+
+  async function handleSaveMealPlan(mealPlan) {
+    if (!canAssignRoutinesFor(currentUser)) {
+      return { ok: false, message: "Tu rol no puede asignar planes de alimentacion." };
+    }
+
+    if (!isBackendSession) {
+      return { ok: false, message: "Los planes de alimentacion necesitan una cuenta real, no una cuenta demo." };
+    }
+
+    const result = await mealPlansApi.create(mealPlan);
+    if (!result.ok) {
+      return { ok: false, message: result.message };
+    }
+
+    await refreshMealPlans();
+    return { ok: true, message: "Dieta asignada. El socio ya la ve en su app." };
+  }
+
+  async function handleDeleteMealPlan(mealPlanId) {
+    if (!canAssignRoutinesFor(currentUser) || !isBackendSession) {
+      return { ok: false, message: "" };
+    }
+
+    const result = await mealPlansApi.remove(mealPlanId);
+    if (!result.ok) {
+      return { ok: false, message: result.message };
+    }
+
+    await refreshMealPlans();
+    return { ok: true, message: "Dieta retirada." };
+  }
+
+  async function handleImportExercisePresets(keys) {
+    if (!isBackendSession) {
+      return { ok: false, message: "El catalogo necesita una cuenta real, no una cuenta demo." };
+    }
+
+    const result = await exercisesApi.importPresets(keys);
+    if (!result.ok) {
+      return { ok: false, message: result.message };
+    }
+
+    // Tambien las maquinas: el conteo de ejercicios por maquina cambia si el catalogo encontro alguna
+    // con el mismo nombre y la asocio.
+    await Promise.all([refreshExercises(), refreshExercisePresets(), refreshMachines()]);
+
+    const { imported, skipped, machinesLinked, skippedNames } = result.data;
+    const parts = [`${imported} ${imported === 1 ? "ejercicio importado" : "ejercicios importados"}`];
+    if (machinesLinked > 0) {
+      parts.push(`${machinesLinked} con maquina asociada`);
+    }
+    if (skipped > 0) {
+      parts.push(`${skipped} ya estaban: ${skippedNames.join(", ")}`);
+    }
+
+    return {
+      ok: true,
+      message: `${parts.join(" · ")}. Suben sin foto: subela desde Editar cuando la tengas.`,
+    };
+  }
+
   async function handleUpdateBudget(category, limit) {
     if (!hasPermission(currentUser, "operations")) return;
 
     if (isBackendSession) {
       const result = await operationsApi.saveBudget({ category, monthlyLimit: limit });
-      if (result.ok) {
+      if (reportApiError(result)) {
         await refreshOperations();
       }
       return;
@@ -1294,7 +1790,9 @@ export default function App() {
         nextMaintenance: item.nextMaintenance || null,
       });
       if (result.ok) {
-        await refreshOperations();
+        // Tambien Maquinas: un equipo dado de alta aqui es una maquina del dominio de entrenamiento,
+        // sin codigo ni zona todavia. Es la misma fila (ver la entidad Equipment).
+        await Promise.all([refreshOperations(), refreshMachines()]);
       }
       return;
     }
@@ -1308,7 +1806,9 @@ export default function App() {
     if (isBackendSession) {
       const result = await operationsApi.updateEquipmentStatus(equipmentId, status);
       if (result.ok) {
-        await refreshOperations();
+        // El estado decide si un ejercicio se muestra como disponible (HU-14), asi que hay que
+        // releer tambien la biblioteca.
+        await Promise.all([refreshOperations(), refreshMachines(), refreshExercises()]);
       }
       return;
     }
@@ -1316,6 +1816,184 @@ export default function App() {
     setEquipment((current) =>
       current.map((item) => (item.id === equipmentId ? { ...item, status } : item)),
     );
+  }
+
+  // ---- Maquinas y biblioteca de ejercicios --------------------------------------------------
+  // Las cinco funciones devuelven { ok, message } porque los componentes muestran el mensaje del
+  // servidor tal cual: los conflictos aqui son informativos (un codigo interno ya usado, un nombre
+  // repetido) y reescribirlos en el cliente los volveria menos precisos.
+
+  async function handleSaveMachine(machine) {
+    if (!isBackendSession) {
+      return { ok: false, message: "Las maquinas necesitan una cuenta real, no una cuenta demo." };
+    }
+
+    const result = await machinesApi.save(machine);
+    if (!result.ok) {
+      return { ok: false, message: result.message };
+    }
+
+    // Las tres: la ficha del ejercicio muestra el estado y la zona de su maquina, y Operaciones
+    // lista esta misma fila. Sin refrescar Operaciones, una maquina registrada aqui no aparecia en
+    // esa pantalla hasta recargar la pagina — y la promesa de este cambio es justamente que son una
+    // sola tabla.
+    await Promise.all([refreshMachines(), refreshExercises(), refreshOperations()]);
+    return { ok: true, message: machine.id ? "Maquina actualizada." : "Maquina registrada." };
+  }
+
+  async function handleUpdateMachineStatus(machineId, status) {
+    if (!isBackendSession) return { ok: false, message: "" };
+
+    const result = await machinesApi.updateStatus(machineId, status);
+    if (!result.ok) {
+      return { ok: false, message: result.message };
+    }
+
+    // Tambien Operaciones: es la misma fila, y su bloque de equipos muestra ese estado.
+    await Promise.all([refreshMachines(), refreshExercises(), refreshOperations()]);
+    return { ok: true, message: `Estado cambiado a ${status}.` };
+  }
+
+  async function handleRetireMachine(machineId) {
+    if (!isBackendSession) return { ok: false, message: "" };
+
+    const result = await machinesApi.remove(machineId);
+    if (!result.ok) {
+      return { ok: false, message: result.message };
+    }
+
+    await Promise.all([refreshMachines(), refreshExercises(), refreshOperations()]);
+    return { ok: true, message: "Maquina dada de baja." };
+  }
+
+  /**
+   * La biblioteca en una cuenta demo. Es la unica pantalla del dominio de entrenamiento que funciona
+   * sin backend, y existe para poder probar la aplicacion sin registrar un gimnasio de verdad.
+   *
+   * 🔴 La imagen no se sube a ningun sitio: se queda como un `blob:` de esta pestana. Eso es lo que
+   * hace posible la pantalla sin servidor y a la vez lo que la limita — un blob muere con la pestana,
+   * asi que una ficha demo no sobrevive a un F5, igual que el resto de los datos demo.
+   * `ExerciseMedia` reconoce esos URL y los pinta directamente en vez de pedirselos al servidor.
+   */
+  function saveDemoExercise(exercise, image, animation) {
+    const name = exercise.name.trim();
+
+    // El mismo rechazo que da el servidor ante un nombre repetido. Si la cuenta demo aceptara
+    // duplicados, probar aqui ensenaria un comportamiento que la cuenta real no tiene.
+    const duplicated = exercises.some(
+      (item) => item.id !== exercise.id && item.name.toLowerCase() === name.toLowerCase(),
+    );
+    if (duplicated) {
+      return { ok: false, message: `Ya existe un ejercicio llamado "${name}".` };
+    }
+
+    const previous = exercises.find((item) => item.id === exercise.id) || null;
+
+    // Al reemplazar un archivo el anterior deja de estar referenciado: sin revocarlo, cada edicion
+    // retendria un blob huerfano en memoria hasta cerrar la pestana.
+    if (image && previous?.imageUrl) releaseDemoMedia(previous.imageUrl);
+    if (animation && previous?.animationUrl) releaseDemoMedia(previous.animationUrl);
+
+    // Se conserva el archivo anterior cuando no se sube otro, que es lo que hace el servidor al
+    // editar. La imagen es opcional tanto al crear como al editar: puede subirse despues.
+    const saved = {
+      id: previous?.id || crypto.randomUUID(),
+      name,
+      primaryMuscleGroup: exercise.primaryMuscleGroup,
+      secondaryMuscleGroups: exercise.secondaryMuscleGroups,
+      type: exercise.type,
+      movementPattern: exercise.movementPattern,
+      minimumLevel: exercise.minimumLevel,
+      isCompound: exercise.isCompound,
+      instructions: exercise.instructions || "",
+      commonMistakes: exercise.commonMistakes || "",
+      contraindications: exercise.contraindications,
+      isModifiable: Boolean(exercise.isModifiable && exercise.contraindications?.length > 0),
+      alternativeExerciseId: exercise.alternativeExerciseId || null,
+      alternativeExerciseName:
+        exercises.find((item) => item.id === exercise.alternativeExerciseId)?.name || null,
+      active: true,
+      imageUrl: image ? URL.createObjectURL(image) : previous?.imageUrl || null,
+      animationUrl: animation ? URL.createObjectURL(animation) : previous?.animationUrl || null,
+      // Una cuenta demo no tiene maquinas — esa pantalla sigue siendo solo de backend — asi que el
+      // ejercicio nunca queda asociado a ninguna. Sin maquinas siempre esta disponible, que es la
+      // misma regla que aplica el servidor (ExerciseDto.MachineAvailable).
+      machines: [],
+      machineAvailable: true,
+    };
+
+    setExercises((current) =>
+      previous ? current.map((item) => (item.id === saved.id ? saved : item)) : [...current, saved],
+    );
+
+    return { ok: true, message: previous ? "Ejercicio actualizado." : "Ejercicio creado." };
+  }
+
+  function releaseDemoMedia(...urls) {
+    urls.filter((url) => url?.startsWith("blob:")).forEach((url) => URL.revokeObjectURL(url));
+  }
+
+  async function handleSaveExercise(exercise, image, animation) {
+    if (!isBackendSession) {
+      return saveDemoExercise(exercise, image, animation);
+    }
+
+    // multipart y no JSON: la imagen (opcional) viaja con la ficha cuando se sube.
+    const form = new FormData();
+    form.append("Name", exercise.name);
+    form.append("PrimaryMuscleGroup", exercise.primaryMuscleGroup);
+    form.append("SecondaryMuscleGroups", exercise.secondaryMuscleGroups.join(","));
+    form.append("Type", exercise.type);
+    form.append("MovementPattern", exercise.movementPattern);
+    form.append("MinimumLevel", exercise.minimumLevel);
+    form.append("IsCompound", String(exercise.isCompound));
+    form.append("Instructions", exercise.instructions || "");
+    form.append("CommonMistakes", exercise.commonMistakes || "");
+    form.append("Contraindications", exercise.contraindications.join(","));
+    form.append(
+      "IsModifiable",
+      String(Boolean(exercise.isModifiable && exercise.contraindications?.length > 0)),
+    );
+    form.append("MachineIds", exercise.machineIds.join(","));
+    if (exercise.alternativeExerciseId) {
+      form.append("AlternativeExerciseId", exercise.alternativeExerciseId);
+    }
+    if (image) form.append("image", image);
+    if (animation) form.append("animation", animation);
+
+    const result = exercise.id
+      ? await exercisesApi.update(exercise.id, form)
+      : await exercisesApi.create(form);
+
+    if (!result.ok) {
+      return { ok: false, message: result.message };
+    }
+
+    // El conteo de ejercicios por maquina cambia al asociar o desasociar, y el catalogo sugerido
+    // lleva un AlreadyInLibrary que queda obsoleto en cuanto la biblioteca cambia — sin releerlo,
+    // un ejercicio recien creado sigue ofreciendose para importar, o uno borrado sigue marcado
+    // como "ya lo tienes" y no se deja reimportar.
+    await Promise.all([refreshExercises(), refreshMachines(), refreshExercisePresets()]);
+    return { ok: true, message: exercise.id ? "Ejercicio actualizado." : "Ejercicio creado." };
+  }
+
+  async function handleDeleteExercise(exerciseId) {
+    // Se borra tambien en demo: una biblioteca de prueba en la que solo se puede acumular no sirve
+    // para probar nada, y es la misma lista en memoria.
+    if (!isBackendSession) {
+      const removed = exercises.find((item) => item.id === exerciseId);
+      releaseDemoMedia(removed?.imageUrl, removed?.animationUrl);
+      setExercises((current) => current.filter((item) => item.id !== exerciseId));
+      return { ok: true, message: "Ejercicio eliminado de la biblioteca." };
+    }
+
+    const result = await exercisesApi.remove(exerciseId);
+    if (!result.ok) {
+      return { ok: false, message: result.message };
+    }
+
+    await Promise.all([refreshExercises(), refreshMachines(), refreshExercisePresets()]);
+    return { ok: true, message: "Ejercicio eliminado de la biblioteca." };
   }
 
   async function handleCreateShift(shift) {
@@ -1410,7 +2088,7 @@ export default function App() {
 
     if (isBackendSession) {
       const result = await inventoryApi.updateStock(productId, nextStock);
-      if (result.ok) {
+      if (reportApiError(result)) {
         await refreshProducts();
       }
       return;
@@ -1418,6 +2096,30 @@ export default function App() {
 
     setProducts((current) =>
       current.map((product) => (product.id === productId ? { ...product, stock: nextStock } : product)),
+    );
+  }
+
+  // Los botones + y -: una diferencia que el servidor suma al stock que haya en ese momento. Con la
+  // cantidad absoluta, dos ventas a la vez (o cinco clics rapidos sobre un estado viejo) dejaban el
+  // inventario contando de mas.
+  async function handleAdjustProductStock(productId, delta) {
+    if (!hasPermission(currentUser, "inventory")) {
+      return;
+    }
+
+    if (isBackendSession) {
+      const result = await inventoryApi.adjustStock(productId, delta);
+      if (reportApiError(result)) {
+        const updated = toProduct(result.data);
+        setProducts((current) => current.map((product) => (product.id === productId ? updated : product)));
+      }
+      return;
+    }
+
+    setProducts((current) =>
+      current.map((product) =>
+        product.id === productId ? { ...product, stock: Math.max(0, product.stock + delta) } : product,
+      ),
     );
   }
 
@@ -1430,8 +2132,10 @@ export default function App() {
         date: record.date,
         weightKg: record.weightKg ?? null,
         chestCm: record.chestCm ?? null,
+        armCm: record.armCm ?? null,
         waistCm: record.waistCm ?? null,
         hipCm: record.hipCm ?? null,
+        legCm: record.legCm ?? null,
         bodyFatPercentage: record.bodyFatPercentage ?? null,
       });
       if (!reportApiError(result)) return;
@@ -1451,8 +2155,10 @@ export default function App() {
                 ...member.bodyMetrics,
                 weightKg: record.weightKg ?? member.bodyMetrics?.weightKg,
                 chestCm: record.chestCm ?? member.bodyMetrics?.chestCm,
+                armCm: record.armCm ?? member.bodyMetrics?.armCm,
                 waistCm: record.waistCm ?? member.bodyMetrics?.waistCm,
                 hipCm: record.hipCm ?? member.bodyMetrics?.hipCm,
+                legCm: record.legCm ?? member.bodyMetrics?.legCm,
               },
             }
           : member,
@@ -1511,12 +2217,27 @@ export default function App() {
   }
 
   async function handleCreateMember(member) {
+    const normalizedEmail = member.email ? member.email.trim().toLowerCase() : null;
+    if (normalizedEmail) {
+      const exists = members.some(
+        (m) => m.email && m.email.trim().toLowerCase() === normalizedEmail
+      );
+      if (exists) {
+        setApiError("Ya existe un miembro con este correo en este gimnasio.");
+        return { ok: false };
+      }
+    }
+
     if (isBackendSession) {
       const result = await membersApi.create({
+        // El mismo id en cada reintento de esta inscripcion: si la primera si entro, el servidor la
+        // devuelve en lugar de crear un segundo socio con su mensualidad y su pago.
+        memberId: member.memberId || null,
         fullName: member.fullName,
         email: member.email || null,
         phone: member.phone || null,
         gender: member.gender || null,
+        birthDate: member.birthDate || null,
         age: member.age ?? null,
         planName: member.planName || null,
         subscriptionValue: member.subscriptionValue ?? null,
@@ -1532,19 +2253,51 @@ export default function App() {
         paymentAmount: member.paymentAmount ?? null,
         paymentMethod: member.paymentMethod || null,
       });
-      if (!reportApiError(result)) return;
+      if (!reportApiError(result)) return { ok: false };
 
       // Finanzas tambien cambia: la inscripcion pudo registrar un pago o una cuenta
       // por cobrar, y sin este refresh la grafica no se entera hasta recargar.
-      await Promise.all([refreshMembers(), refreshFinance()]);
+      //
+      // Progreso y Planes por lo mismo: el servidor guarda la biometria de la inscripcion como
+      // primera medicion (sin eso la pestana Progreso arrancaba vacia) y crea el plan cuando el
+      // nombre es nuevo. Sin releerlos, recepcion inscribe con medidas completas, abre Progreso y
+      // lo encuentra vacio, y el plan recien creado no aparece en Configuracion hasta recargar.
+      await Promise.all([
+        refreshMembers(),
+        refreshFinance(),
+        refreshProgress(),
+        refreshPlans(),
+      ]);
       // Se queda en Clientes a proposito: recepcion suele inscribir a varias personas
       // seguidas y saltar a Mensualidad obligaba a volver atras en cada una.
       setSelectedMemberId(result.data.memberId);
-      setMemberCreatedNotice(member.fullName);
-      return;
+      setMemberCreatedNotice(Date.now());
+      return { ok: true };
     }
 
     setMembers((current) => [member, ...current]);
+
+    // Misma regla que en el backend: la biometria de la inscripcion es la primera
+    // medicion del cliente, para que Progreso no arranque vacio.
+    const metrics = member.bodyMetrics || {};
+    if (metrics.weightKg || metrics.chestCm || metrics.armCm || metrics.waistCm || metrics.hipCm || metrics.legCm) {
+      setProgressRecords((current) => [
+        ...current,
+        {
+          id: crypto.randomUUID(),
+          memberId: member.memberId,
+          date: member.startDate,
+          weightKg: metrics.weightKg ?? null,
+          chestCm: metrics.chestCm ?? null,
+          armCm: metrics.armCm ?? null,
+          waistCm: metrics.waistCm ?? null,
+          hipCm: metrics.hipCm ?? null,
+          legCm: metrics.legCm ?? null,
+          bodyFatPercentage: null,
+          recordedBy: currentUser?.name ?? "Sistema",
+        },
+      ]);
+    }
 
     if (member.paymentAmount > 0) {
       if (member.paymentStatus === "Paid") {
@@ -1572,12 +2325,14 @@ export default function App() {
     }
 
     setSelectedMemberId(member.memberId);
-    setMemberCreatedNotice(member.fullName);
+    setMemberCreatedNotice(Date.now());
+    return { ok: true };
   }
 
   function handleEditMember(member) {
     setEditingMemberId(member.memberId);
     setMemberCreatedNotice(null);
+    setRegistrationTab("form");
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
@@ -1586,34 +2341,51 @@ export default function App() {
   }
 
   async function handleUpdateMember(updatedFields) {
+    const normalizedEmail = updatedFields.email ? updatedFields.email.trim().toLowerCase() : null;
+    if (normalizedEmail) {
+      const exists = members.some(
+        (m) => m.memberId !== updatedFields.memberId && m.email && m.email.trim().toLowerCase() === normalizedEmail
+      );
+      if (exists) {
+        setApiError("Ya existe un miembro con este correo en este gimnasio.");
+        return { ok: false };
+      }
+    }
+
     if (isBackendSession) {
       const result = await membersApi.update(updatedFields.memberId, {
         fullName: updatedFields.fullName,
         email: updatedFields.email || null,
         phone: updatedFields.phone || null,
         gender: updatedFields.gender || null,
+        birthDate: updatedFields.birthDate || null,
         age: updatedFields.age ?? null,
+        // Solo la altura viaja: peso y perimetros son historial de Progreso y el
+        // backend ya no los acepta por esta via.
         heightCm: updatedFields.bodyMetrics?.heightCm ?? null,
-        weightKg: updatedFields.bodyMetrics?.weightKg ?? null,
-        chestCm: updatedFields.bodyMetrics?.chestCm ?? null,
-        armCm: updatedFields.bodyMetrics?.armCm ?? null,
-        waistCm: updatedFields.bodyMetrics?.waistCm ?? null,
-        hipCm: updatedFields.bodyMetrics?.hipCm ?? null,
-        legCm: updatedFields.bodyMetrics?.legCm ?? null,
       });
-      if (!reportApiError(result)) return;
+      if (!reportApiError(result)) return { ok: false };
 
       await refreshMembers();
       setEditingMemberId(null);
-      return;
+      return { ok: true };
     }
 
     setMembers((current) =>
       current.map((member) =>
-        member.memberId === updatedFields.memberId ? { ...member, ...updatedFields } : member,
+        member.memberId === updatedFields.memberId
+          ? {
+              ...member,
+              ...updatedFields,
+              // bodyMetrics solo trae la altura, asi que hay que fusionarlo: un spread
+              // plano borraria peso y perimetros del cliente.
+              bodyMetrics: { ...member.bodyMetrics, ...updatedFields.bodyMetrics },
+            }
+          : member,
       ),
     );
     setEditingMemberId(null);
+    return { ok: true };
   }
 
   async function handleDeleteMember(memberId) {
@@ -1754,6 +2526,47 @@ export default function App() {
     });
   }
 
+  async function handleUploadGymLogo(file) {
+    if (isBackendSession) {
+      const result = await gymProfileApi.uploadLogo(file);
+      if (!result.ok) {
+        reportApiError(result);
+        return { ok: false, message: result.message };
+      }
+
+      const nextLogoUrl = result.data?.logoUrl ? resolveApiUrl(result.data.logoUrl) : "";
+      setGymProfile((current) => ({ ...current, logoUrl: nextLogoUrl }));
+      return { ok: true, logoUrl: nextLogoUrl };
+    }
+
+    const dataUrl = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : "");
+      reader.onerror = () => reject(new Error("No se pudo leer el archivo."));
+      reader.readAsDataURL(file);
+    }).catch(() => "");
+
+    if (!dataUrl) {
+      return { ok: false, message: "No se pudo leer el archivo." };
+    }
+
+    setGymProfile((current) => ({ ...current, logoUrl: dataUrl }));
+    return { ok: true, logoUrl: dataUrl };
+  }
+
+  async function handleDeleteGymLogo() {
+    if (isBackendSession) {
+      const result = await gymProfileApi.deleteLogo();
+      if (!result.ok) {
+        reportApiError(result);
+        return { ok: false, message: result.message };
+      }
+    }
+
+    setGymProfile((current) => ({ ...current, logoUrl: "" }));
+    return { ok: true };
+  }
+
   function calculateMembershipState(endDate) {
     const today = new Date();
     today.setHours(0, 0, 0, 0);
@@ -1795,7 +2608,9 @@ export default function App() {
       });
       if (!reportApiError(result)) return;
 
-      await refreshMembers();
+      // Planes porque cambiar de plan puede crear uno nuevo, y Finanzas porque la fecha de
+      // vencimiento que muestra "Cartera por cobrar" sale de la mensualidad que se acaba de mover.
+      await Promise.all([refreshMembers(), refreshPlans(), refreshFinance()]);
       return;
     }
 
@@ -1827,7 +2642,7 @@ export default function App() {
       return {
         ...openAttendance,
         action: "duplicate",
-        reason: "Este cliente ya tiene una entrada activa. Valida la salida antes de registrar otro ingreso.",
+        reason: "Este miembro ya tiene una entrada activa. Valida la salida antes de registrar otro ingreso.",
       };
     }
 
@@ -1959,48 +2774,43 @@ export default function App() {
     });
   }
 
-  async function handleRenewMembership(memberId, method, startDateOverride, planNameOverride) {
+  async function handleRenewMembership(memberId, method, paidOnOverride, planNameOverride, paymentId) {
     const member = members.find((item) => item.memberId === memberId);
 
     if (!member) {
-      return;
+      return { ok: false };
     }
 
-    const planChanged = Boolean(planNameOverride) && planNameOverride !== member.planName;
     const plan = plans.find((item) => item.name === (planNameOverride || member.planName));
-    const durationDays = plan?.durationDays || 30;
-    const startDate = startDateOverride ? new Date(`${startDateOverride}T00:00:00`) : new Date();
-    const endDate = new Date(startDate);
-    endDate.setDate(startDate.getDate() + durationDays);
-    const amount = planChanged ? plan?.price || 0 : member.subscriptionValue || plan?.price || 0;
-    const startIso = startDate.toISOString().slice(0, 10);
-    const endIso = endDate.toISOString().slice(0, 10);
+    // MemberDto no trae un precio negociado por socio: el valor es el del plan, el mismo que se muestra.
+    const amount = plan?.price || 0;
+    const paidOn = paidOnOverride || todayIso();
 
     if (isBackendSession) {
-      // Record the payment first (this also reactivates an expired/suspended membership),
-      // then set the exact dates and plan the UI computed.
-      const paymentResult = await financeApi.registerPayment({
+      // Un solo POST: el servidor cambia el plan si hace falta y calcula las fechas. Antes venia detras
+      // un PUT con "fecha elegida + duracion" que pisaba esa cuenta, y quien renovaba antes de vencer
+      // perdia los dias que le quedaban. Si ademas el PUT fallaba, el reintento cobraba dos veces.
+      const result = await financeApi.registerPayment({
         memberId,
         amount,
         paymentMethod: method,
-        paidAt: startIso,
-      });
-      if (!reportApiError(paymentResult)) return;
-
-      const membershipResult = await membersApi.updateMembership(memberId, {
-        startDate: startIso,
-        endDate: endIso,
+        paidAt: paidOn,
         planName: plan?.name || member.planName || null,
+        paymentId: paymentId || null,
       });
-      if (!reportApiError(membershipResult)) return;
+      if (!reportApiError(result)) return { ok: false };
 
       await Promise.all([refreshMembers(), refreshFinance()]);
-      return;
+      return { ok: true };
     }
 
+    // Demo: la misma regla que el servidor. El periodo nuevo arranca el dia del pago o el dia que
+    // vence el actual, lo que sea despues; una mensualidad que sigue corriendo conserva su inicio.
+    const anchor = member.endDate && member.endDate > paidOn ? member.endDate : paidOn;
+    const stillRunning = member.endDate && member.endDate >= todayIso() && member.startDate;
     handleUpdateMembership(memberId, {
-      startDate: startIso,
-      endDate: endIso,
+      startDate: stillRunning ? member.startDate : anchor,
+      endDate: addDaysIso(anchor, plan?.durationDays || 30),
       planName: plan?.name || member.planName,
       subscriptionValue: amount,
     });
@@ -2011,6 +2821,37 @@ export default function App() {
       amount,
       method,
     });
+    return { ok: true };
+  }
+
+  async function handleCollectReceivable(receivable) {
+    const result = await financeApi.collectReceivable(receivable.receivableId, { paymentMethod: "Efectivo" });
+    if (!reportApiError(result)) return { ok: false };
+
+    await refreshFinance();
+    return { ok: true, message: `Cobrado: ${receivable.memberName}.` };
+  }
+
+  async function handleVoidPayment(paymentId) {
+    const result = await financeApi.voidPayment(paymentId);
+    if (!reportApiError(result)) return { ok: false };
+
+    await Promise.all([refreshFinance(), refreshMembers()]);
+    // Si un pago posterior ya habia movido la mensualidad, sus fechas no se tocan: hay que decirlo.
+    return {
+      ok: true,
+      message: result.data?.membershipReverted === false
+        ? "Pago anulado. La mensualidad no se modifico porque tiene un pago posterior: revisa sus fechas."
+        : "Pago anulado.",
+    };
+  }
+
+  async function handleVoidExpense(expenseId) {
+    const result = await financeApi.voidExpense(expenseId);
+    if (!reportApiError(result)) return { ok: false };
+
+    await Promise.all([refreshFinance(), refreshOperations()]);
+    return { ok: true };
   }
 
   async function handleToggleSuspend(memberId) {
@@ -2046,12 +2887,13 @@ export default function App() {
         expenseDate: expense.expenseDate || null,
         paymentMethod: expense.paymentMethod || null,
         provider: expense.provider || null,
+        expenseId: expense.expenseId || null,
       });
-      if (!reportApiError(result)) return;
+      if (!reportApiError(result)) return { ok: false };
 
       // Budgets track spend from expenses, so refresh operations too.
       await Promise.all([refreshFinance(), refreshOperations()]);
-      return;
+      return { ok: true };
     }
 
     setBudgets((current) =>
@@ -2078,14 +2920,15 @@ export default function App() {
         monthlyHistory: updatedMonthlyHistory,
         recentExpenses: [
           {
-            expenseId: crypto.randomUUID(),
             ...expense,
+            expenseId: expense.expenseId || crypto.randomUUID(),
             createdAt: new Date().toISOString(),
           },
           ...current.recentExpenses,
         ],
       };
     });
+    return { ok: true };
   }
 
   if (isRestoringSession) {
@@ -2098,6 +2941,21 @@ export default function App() {
 
   if (!currentUser) {
     return <AuthScreen onLogin={handleLogin} onRegisterGym={handleRegisterGym} />;
+  }
+
+  const syncIssueLabels = Object.keys(syncIssues).map((slice) => syncSliceLabels[slice] || slice);
+
+  // El socio tiene su propia pantalla, no el panel de gestion con las pestanas escondidas: sin
+  // ningun permiso en roleConfig veria un dashboard vacio sin explicacion.
+  if (currentUser.role === "client") {
+    return (
+      <ClientHome
+        user={currentUser}
+        onLogout={handleLogout}
+        isDarkMode={isDarkMode}
+        onToggleTheme={() => setTheme(isDarkMode ? "light" : "dark")}
+      />
+    );
   }
 
   return (
@@ -2113,6 +2971,22 @@ export default function App() {
             >
               Cerrar
             </button>
+          </div>
+        </div>
+      ) : null}
+
+      {memberCreatedNotice && activeTab === "clients" ? (
+        <div
+          className={`fixed inset-x-0 top-5 z-50 flex justify-center px-4 pointer-events-none transition-all duration-500 ${
+            noticeVisible ? "opacity-100 translate-y-0" : "opacity-0 -translate-y-2"
+          }`}
+          aria-live="polite"
+        >
+          <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50/95 px-4 py-2.5 text-sm font-medium text-emerald-800 shadow-lg backdrop-blur-sm dark:border-emerald-800 dark:bg-emerald-950/90 dark:text-emerald-200">
+            <svg className="h-5 w-5 text-emerald-600 dark:text-emerald-400" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+              <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.857-9.809a.75.75 0 00-1.214-.882l-3.483 4.79-1.88-1.88a.75.75 0 10-1.06 1.061l2.5 2.5a.75.75 0 001.137-.089l4-5.5z" clipRule="evenodd" />
+            </svg>
+            <span>Usuario registrado</span>
           </div>
         </div>
       ) : null}
@@ -2172,8 +3046,22 @@ export default function App() {
                 </span>
                 <p className="text-xs font-semibold text-emerald-300">Sistema operativo</p>
               </div>
-              <p className="mt-2 text-sm font-semibold">{gymProfile.gymName}</p>
-              <p className="mt-1 text-xs text-slate-400">{members.length} miembros registrados</p>
+              <div className="mt-2 flex items-center gap-2.5">
+                {gymProfile.logoUrl ? (
+                  <GymLogo
+                    src={gymProfile.logoUrl}
+                    name={gymProfile.gymName}
+                    className="h-9 w-9 rounded-lg border-white/15 bg-white"
+                    textClassName="text-xs font-black"
+                  />
+                ) : null}
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-semibold">{gymProfile.gymName}</p>
+                  <p className="mt-0.5 text-xs text-slate-400">
+                    {members.length} {isTrainer ? "miembros asignados" : "miembros registrados"}
+                  </p>
+                </div>
+              </div>
             </div>
 
             <div className="flex items-center gap-3 rounded-2xl border border-slate-200/80 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">
@@ -2280,7 +3168,7 @@ export default function App() {
             />
           </div>
 
-          <div key={activeTab} className="app-content px-4 py-6 sm:px-6 lg:px-8 lg:py-8 xl:px-10">
+          <div ref={contentRef} className="app-content px-4 py-6 sm:px-6 lg:px-8 lg:py-8 xl:px-10">
             <header className="mb-7 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
               <div>
                 <p className="text-xs font-bold uppercase tracking-[0.18em] text-emerald-600 dark:text-emerald-400">
@@ -2296,13 +3184,17 @@ export default function App() {
                   {hasPermission(currentUser, "membership") ? (
                     <NotificationBell expiringMembers={expiringMembers} onReviewMember={reviewExpiringMember} />
                   ) : null}
-                  {hasPermission(currentUser, "setup") ? (
+                  {settingsNavigationItems.length > 0 ? (
                     <button
                       type="button"
                       onClick={() =>
                         setIsSettingsView((current) => {
                           const next = !current;
-                          setActiveTab(next ? "setup" : navigationItems[0]?.id || "clients");
+                          setActiveTab(
+                            next
+                              ? settingsNavigationItems[0]?.id || "setup"
+                              : navigationItems[0]?.id || "clients",
+                          );
                           return next;
                         })
                       }
@@ -2321,8 +3213,16 @@ export default function App() {
                 </div>
                 <div className="flex items-center gap-3">
                   <div className="hidden items-center gap-2 rounded-full border border-slate-200/80 bg-white/80 px-3 py-2 text-xs font-medium text-slate-500 shadow-sm dark:border-slate-800 dark:bg-slate-900/80 dark:text-slate-400 sm:flex">
-                    <span className="h-2 w-2 rounded-full bg-emerald-500" />
-                    Datos sincronizados
+                    <span
+                      className={`h-2 w-2 rounded-full ${
+                        isWorkspaceLoading ? "animate-pulse bg-slate-400" : syncIssueLabels.length > 0 ? "bg-rose-500" : "bg-emerald-500"
+                      }`}
+                    />
+                    {isWorkspaceLoading
+                      ? "Cargando datos..."
+                      : syncIssueLabels.length > 0
+                        ? "Datos incompletos"
+                        : "Datos sincronizados"}
                   </div>
                   <div className="rounded-full border border-slate-200/80 bg-white/80 px-3 py-2 text-xs font-semibold text-slate-600 shadow-sm dark:border-slate-800 dark:bg-slate-900/80 dark:text-slate-300">
                     {new Intl.DateTimeFormat("es-CO", { day: "2-digit", month: "short", year: "numeric" }).format(new Date())}
@@ -2350,142 +3250,261 @@ export default function App() {
               </div>
             ) : null}
 
+            {isBackendSession && !isWorkspaceLoading && syncIssueLabels.length > 0 ? (
+              <div
+                role="alert"
+                className="mb-6 flex flex-col gap-3 rounded-2xl border border-rose-200 bg-rose-50 px-5 py-4 text-rose-900 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-100 sm:flex-row sm:items-center sm:justify-between"
+              >
+                <div>
+                  <p className="text-sm font-bold">No se pudieron cargar algunos datos</p>
+                  <p className="mt-1 text-sm text-rose-800 dark:text-rose-200">
+                    {syncIssueLabels.join(", ")}. Lo que ves en esas secciones puede estar vacio o incompleto: no
+                    significa que no haya informacion.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void refreshFromApi(currentUser)}
+                  className="h-10 shrink-0 rounded-xl bg-rose-600 px-4 text-sm font-semibold text-white transition hover:bg-rose-700"
+                >
+                  Reintentar
+                </button>
+              </div>
+            ) : null}
+
             <div className="mt-6">
         {activeTab === "finance" ? (
           <FinancialDashboard
+            isLoading={isBackendSession && isWorkspaceLoading && financialSummary === emptyFinancialSummary}
             summary={financialSummary}
             currency="COP"
             memberCount={members.length}
             members={members}
             plans={plans}
+            attendanceLogs={attendanceLogs}
             onRegisterExpense={handleRegisterExpense}
             onRenewMembership={handleRenewMembership}
             onToggleSuspend={handleToggleSuspend}
+            // Corregir dinero solo con datos reales: en demo no hay servidor que conserve la anulacion.
+            onCollectReceivable={isBackendSession ? handleCollectReceivable : undefined}
+            onVoidPayment={isBackendSession ? handleVoidPayment : undefined}
+            onVoidExpense={isBackendSession ? handleVoidExpense : undefined}
             initialAction={financeIntent?.action || null}
             initialPaymentQuery={financeIntent?.memberName || ""}
             onInitialActionConsumed={() => setFinanceIntent(null)}
           />
         ) : null}
 
-        {activeTab === "analytics" ? (
-          <AnalyticsDashboard
-            members={members}
-            financialSummary={financialSummary}
-            attendanceLogs={attendanceLogs}
-            plans={plans}
-          />
-        ) : null}
-
         {activeTab === "clients" ? (
           <section className="space-y-6">
-            {currentUser.role !== "trainer" ? (
+            {/* El entrenador no registra miembros: ve solo la lista de los suyos, sin pestanas. */}
+            {!isTrainer ? (
+              <div className="border-b border-gray-200 dark:border-gray-700">
+                <nav className="-mb-px flex space-x-6" aria-label="Secciones de registro">
+                  <button
+                    type="button"
+                    onClick={() => setRegistrationTab("form")}
+                    className={`flex items-center gap-2 border-b-2 py-3 text-sm font-semibold transition ${
+                      registrationTab === "form"
+                        ? "border-emerald-500 text-emerald-600 dark:border-emerald-400 dark:text-emerald-400"
+                        : "border-transparent text-gray-500 hover:border-gray-300 hover:text-gray-700 dark:text-gray-400 dark:hover:border-gray-600 dark:hover:text-gray-200"
+                    }`}
+                  >
+                    <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                      <path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" strokeLinecap="round" strokeLinejoin="round" />
+                      <circle cx="8.5" cy="7" r="4" strokeLinecap="round" strokeLinejoin="round" />
+                      <line x1="20" y1="8" x2="20" y2="14" strokeLinecap="round" strokeLinejoin="round" />
+                      <line x1="23" y1="11" x2="17" y2="11" strokeLinecap="round" strokeLinejoin="round" />
+                    </svg>
+                    {editingMember ? "Editar miembro" : "Nuevo registro"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRegistrationTab("list")}
+                    className={`flex items-center gap-2 border-b-2 py-3 text-sm font-semibold transition ${
+                      registrationTab === "list"
+                        ? "border-emerald-500 text-emerald-600 dark:border-emerald-400 dark:text-emerald-400"
+                        : "border-transparent text-gray-500 hover:border-gray-300 hover:text-gray-700 dark:text-gray-400 dark:hover:border-gray-600 dark:hover:text-gray-200"
+                    }`}
+                  >
+                    <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                      <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" strokeLinecap="round" strokeLinejoin="round" />
+                      <circle cx="9" cy="7" r="4" strokeLinecap="round" strokeLinejoin="round" />
+                      <path d="M23 21v-2a4 4 0 0 0-3-3.87" strokeLinecap="round" strokeLinejoin="round" />
+                      <path d="M16 3.13a4 4 0 0 1 0 7.75" strokeLinecap="round" strokeLinejoin="round" />
+                    </svg>
+                    Usuarios registrados
+                    <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-medium text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
+                      {members.length}
+                    </span>
+                  </button>
+                  {/* Ultimo paso del flujo: repartir socios entre entrenadores. Solo propietario y
+                      administrador (politica GymAdmin); recepcion registra pero no reparte. */}
+                  {canAssignTrainers ? (
+                    <button
+                      type="button"
+                      onClick={() => setRegistrationTab("assign")}
+                      className={`flex items-center gap-2 border-b-2 py-3 text-sm font-semibold transition ${
+                        registrationTab === "assign"
+                          ? "border-emerald-500 text-emerald-600 dark:border-emerald-400 dark:text-emerald-400"
+                          : "border-transparent text-gray-500 hover:border-gray-300 hover:text-gray-700 dark:text-gray-400 dark:hover:border-gray-600 dark:hover:text-gray-200"
+                      }`}
+                    >
+                      <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                        <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" strokeLinecap="round" strokeLinejoin="round" />
+                        <circle cx="9" cy="7" r="4" strokeLinecap="round" strokeLinejoin="round" />
+                        <path d="m16 11 2 2 4-4" strokeLinecap="round" strokeLinejoin="round" />
+                      </svg>
+                      Asignar entrenadores
+                    </button>
+                  ) : null}
+                </nav>
+              </div>
+            ) : null}
+
+            {registrationTab === "assign" && canAssignTrainers ? (
+              <TrainerAssignment
+                members={members}
+                trainers={gymTrainers}
+                onAssignMembersToTrainer={handleAssignMembersToTrainer}
+                onUnassignMemberTrainer={handleUnassignMemberTrainer}
+              />
+            ) : registrationTab === "form" && !isTrainer ? (
               <ClientForm
                 onCreate={handleCreateMember}
                 onUpdate={handleUpdateMember}
                 onCancelEdit={handleCancelEditMember}
+                onGoToProgress={
+                  canSeeProgress
+                    ? (memberId) => {
+                        setSelectedMemberId(memberId);
+                        setProfileSection("progress");
+                        setRegistrationTab("list");
+                        scrollToMemberProfile();
+                      }
+                    : undefined
+                }
                 editingMember={editingMember}
                 plans={plans}
+                members={members}
               />
             ) : (
-              <div className="rounded-2xl border border-sky-200 bg-sky-50 px-5 py-4 text-sm text-sky-800 dark:border-sky-900 dark:bg-sky-950/30 dark:text-sky-200">
-                Tu rol de entrenador permite consultar clientes. La creacion y las mensualidades estan reservadas para recepcion y administracion.
+              <div className="space-y-3">
+                <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
+                  {isTrainer ? (
+                    <div>
+                      <h2 className="flex items-center gap-2 text-lg font-semibold text-gray-950 dark:text-white">
+                        Mis miembros asignados
+                        <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-medium text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
+                          {members.length}
+                        </span>
+                      </h2>
+                      <p className="text-sm text-gray-500 dark:text-gray-400">Solo ves los miembros que administracion te asigno.</p>
+                    </div>
+                  ) : (
+                    <div>
+                      <h2 className="text-lg font-semibold text-gray-950 dark:text-white">Usuarios registrados</h2>
+                      <p className="text-sm text-gray-500 dark:text-gray-400">Consulta completa de miembros con búsqueda, filtros y paginación.</p>
+                    </div>
+                  )}
+                  {!isTrainer ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingMemberId(null);
+                        setRegistrationTab("form");
+                      }}
+                      className="inline-flex items-center gap-1.5 self-start rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:bg-emerald-700 dark:bg-emerald-500 dark:hover:bg-emerald-600 sm:self-auto"
+                    >
+                      <svg viewBox="0 0 20 20" fill="currentColor" className="h-4 w-4" aria-hidden="true">
+                        <path d="M10.75 4.75a.75.75 0 00-1.5 0v4.5h-4.5a.75.75 0 000 1.5h4.5v4.5a.75.75 0 001.5 0v-4.5h4.5a.75.75 0 000-1.5h-4.5v-4.5z" />
+                      </svg>
+                      Nuevo registro
+                    </button>
+                  ) : null}
+                </div>
+                {isTrainer && members.length === 0 ? (
+                  <div className="rounded-2xl border border-sky-200 bg-sky-50 px-5 py-4 text-sm text-sky-800 dark:border-sky-900 dark:bg-sky-950/30 dark:text-sky-200">
+                    Aun no tienes miembros asignados. Pide a administracion que te asigne.
+                  </div>
+                ) : (
+                  <MembersTable
+                    isLoading={isBackendSession && isWorkspaceLoading && members.length === 0}
+                    members={members}
+                    selectedMemberId={selectedMember?.memberId}
+                    membershipFilter={membershipFilter}
+                    onMembershipFilterChange={setMembershipFilter}
+                    onSelectMember={(member) => {
+                      setSelectedMemberId(member.memberId);
+                      scrollToMemberProfile();
+                    }}
+                    onEditMember={!isTrainer ? handleEditMember : undefined}
+                    onDeleteMember={!isTrainer ? handleDeleteMember : undefined}
+                    trainerView={isTrainer}
+                    // Al entrenador solo le llegan sus propios socios: la columna diria su nombre en cada fila.
+                    showTrainer={!isTrainer}
+                  />
+                )}
+
+                {/* El perfil del miembro: lo que antes eran las pestanas "Miembros" (fechas, dias
+                    restantes, acceso a la app) y "Progreso" (mediciones, objetivos y notas), sobre
+                    el mismo miembro elegido en la tabla de arriba. */}
+                {profileSections.length > 0 && members.length > 0 ? (
+                  <div ref={memberProfileRef} className="scroll-mt-6 space-y-4 pt-3">
+                    {profileSections.length > 1 ? (
+                      <nav className="flex flex-wrap gap-2" aria-label="Secciones del perfil del miembro">
+                        {profileSections.map(([id, label]) => (
+                          <button
+                            key={id}
+                            type="button"
+                            onClick={() => setProfileSection(id)}
+                            aria-pressed={activeProfileSection === id}
+                            className={`rounded-xl px-4 py-2 text-sm font-semibold transition ${
+                              activeProfileSection === id
+                                ? "bg-emerald-500 text-white shadow-md shadow-emerald-500/20"
+                                : "border border-gray-300 text-gray-600 hover:bg-gray-50 dark:border-gray-600 dark:text-gray-300 dark:hover:bg-gray-700"
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </nav>
+                    ) : null}
+
+                    {activeProfileSection === "assessment" ? (
+                      <MemberAssessment member={selectedMember} />
+                    ) : activeProfileSection === "training" ? (
+                      <MemberTrainingLog member={selectedMember} />
+                    ) : activeProfileSection === "progress" ? (
+                      <MemberProgress
+                        member={selectedMember}
+                        records={progressRecords}
+                        goals={progressGoals}
+                        notes={progressNotes}
+                        canEdit={["owner", "admin", "trainer"].includes(currentUser.role)}
+                        currentUser={currentUser}
+                        onAddMeasurement={handleAddProgressMeasurement}
+                        onAddGoal={handleAddProgressGoal}
+                        onToggleGoal={handleToggleProgressGoal}
+                        onAddNote={handleAddProgressNote}
+                      />
+                    ) : (
+                      <MemberDetail
+                        member={selectedMember}
+                        canGrantAccess={isBackendSession}
+                        onGrantAccess={handleGrantMemberAccess}
+                        trainers={gymTrainers}
+                        onChangeTrainer={
+                          canAssignTrainers
+                            ? (memberId, trainerId) => assignTrainer(trainerId, [memberId])
+                            : undefined
+                        }
+                      />
+                    )}
+                  </div>
+                ) : null}
               </div>
             )}
-
-            {memberCreatedNotice ? (
-              <div
-                className="flex items-start gap-3 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-200"
-                aria-live="polite"
-              >
-                <span className="flex-1">
-                  <strong className="font-semibold">{memberCreatedNotice}</strong> quedo registrado en la base de
-                  datos de abajo. El formulario esta listo para el siguiente cliente.
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setMemberCreatedNotice(null)}
-                  className="font-semibold text-emerald-700 transition hover:text-emerald-900 dark:text-emerald-300 dark:hover:text-emerald-100"
-                >
-                  Cerrar
-                </button>
-              </div>
-            ) : null}
-
-            <div className="space-y-3">
-              <div>
-                <h2 className="text-lg font-semibold text-gray-950 dark:text-white">Base de datos</h2>
-                <p className="text-sm text-gray-500 dark:text-gray-400">Haz click en un usuario para seleccionarlo.</p>
-              </div>
-              <MembersTable
-                members={members}
-                selectedMemberId={selectedMember?.memberId}
-                membershipFilter={membershipFilter}
-                onMembershipFilterChange={setMembershipFilter}
-                onSelectMember={(member) => {
-                  setSelectedMemberId(member.memberId);
-                  if (hasPermission(currentUser, "membership")) {
-                    setActiveTab("membership");
-                  } else if (hasPermission(currentUser, "progress")) {
-                    setActiveTab("progress");
-                  }
-                }}
-                onEditMember={currentUser.role !== "trainer" ? handleEditMember : undefined}
-                onDeleteMember={currentUser.role !== "trainer" ? handleDeleteMember : undefined}
-              />
-            </div>
-          </section>
-        ) : null}
-
-        {activeTab === "membership" ? (
-          <div className="space-y-6">
-            <section className="space-y-3">
-              <div>
-                <h2 className="text-lg font-semibold text-gray-950 dark:text-white">Clientes</h2>
-                <p className="text-sm text-gray-500 dark:text-gray-400">
-                  Selecciona un cliente para revisar fechas, estado y dias restantes.
-                </p>
-              </div>
-              <MembersTable
-                members={filteredMembers}
-                selectedMemberId={selectedMember?.memberId}
-                membershipFilter={membershipFilter}
-                onMembershipFilterChange={setMembershipFilter}
-                onSelectMember={(member) => setSelectedMemberId(member.memberId)}
-              />
-            </section>
-
-            <MemberDetail member={selectedMember} />
-          </div>
-        ) : null}
-
-        {activeTab === "progress" ? (
-          <section className="space-y-6">
-            <div className="space-y-3">
-              <div>
-                <h2 className="text-lg font-semibold text-gray-950 dark:text-white">Seleccionar cliente</h2>
-                <p className="text-sm text-gray-500 dark:text-gray-400">
-                  El historial, los objetivos y las notas se guardan por cliente.
-                </p>
-              </div>
-              <MembersTable
-                members={members}
-                selectedMemberId={selectedMember?.memberId}
-                onSelectMember={(member) => setSelectedMemberId(member.memberId)}
-              />
-            </div>
-
-            <MemberProgress
-              member={selectedMember}
-              records={progressRecords}
-              goals={progressGoals}
-              notes={progressNotes}
-              canEdit={["owner", "admin", "trainer"].includes(currentUser.role)}
-              currentUser={currentUser}
-              onAddMeasurement={handleAddProgressMeasurement}
-              onAddGoal={handleAddProgressGoal}
-              onToggleGoal={handleToggleProgressGoal}
-              onAddNote={handleAddProgressNote}
-            />
           </section>
         ) : null}
 
@@ -2512,10 +3531,13 @@ export default function App() {
             members={members}
             reservations={reservations}
             currentUser={currentUser}
-            canManageClasses={["owner", "admin", "trainer"].includes(currentUser.role)}
+            canManageClasses={canManageClasses}
             onCreateClassWithReservation={handleCreateClassWithReservation}
             onReserve={handleReserveClass}
             onCancelReservation={handleCancelReservation}
+            onDeleteClass={handleDeleteClass}
+            onSaveClassTemplate={handleSaveClassTemplate}
+            onDeleteClassTemplate={handleDeleteClassTemplate}
           />
         ) : null}
 
@@ -2526,8 +3548,57 @@ export default function App() {
             onSaveProduct={handleSaveProduct}
             onDeleteProduct={handleDeleteProduct}
             onUpdateStock={handleUpdateProductStock}
+            onAdjustStock={handleAdjustProductStock}
           />
         ) : null}
+
+        {activeTab === "machines" ? (
+          <MachinesDashboard
+            machines={machines}
+            canManageMachines={canManageMachinesFor(currentUser)}
+            onSaveMachine={handleSaveMachine}
+            onUpdateMachineStatus={handleUpdateMachineStatus}
+            onRetireMachine={handleRetireMachine}
+          />
+        ) : null}
+
+        {activeTab === "exercises" ? (
+          <ExerciseLibrary
+            exercises={exercises}
+            machines={machines}
+            canAuthorExercises={canAuthorExercisesFor(currentUser)}
+            // Solo propietario y administrador borran: la matriz 2.2 da al entrenador C L E sin la X.
+            canDeleteExercises={canManageMachinesFor(currentUser)}
+            presets={exercisePresets}
+            onSaveExercise={handleSaveExercise}
+            onDeleteExercise={handleDeleteExercise}
+            onImportPresets={handleImportExercisePresets}
+          />
+        ) : null}
+
+        {/*
+          Se oculta en lugar de desmontarse. Montado condicionalmente, salir de la pestana borraba
+          el borrador entero — dias, lineas, series, repeticiones y notas — sin aviso y sin vuelta
+          atras, y la trampa esta dentro del propio flujo: a mitad de una rutina el entrenador
+          necesita un ejercicio que no existe todavia, y crearlo solo se puede desde Ejercicios.
+          Volvia a un formulario vacio despues de hasta ~150 interacciones. El componente no tiene
+          ninguna suscripcion cara, asi que mantenerlo montado no cuesta nada.
+        */}
+        <div className={activeTab === "routines" ? "" : "hidden"}>
+          <RoutineBuilder
+            members={members}
+            exercises={exercises}
+            routines={routines}
+            mealPlans={mealPlans}
+            trainers={gymTrainers}
+            currentUser={currentUser}
+            canAssignRoutines={canAssignRoutinesFor(currentUser)}
+            onSaveRoutine={handleSaveRoutine}
+            onDeleteRoutine={handleDeleteRoutine}
+            onSaveMealPlan={handleSaveMealPlan}
+            onDeleteMealPlan={handleDeleteMealPlan}
+          />
+        </div>
 
         {activeTab === "operations" ? (
           <OperationsDashboard
@@ -2545,13 +3616,12 @@ export default function App() {
           <GymSetup
             gymProfile={gymProfile}
             plans={plans}
-            classCatalog={classCatalog}
             onboarding={onboarding}
             onSaveGymProfile={handleSaveGymProfile}
+            onUploadGymLogo={handleUploadGymLogo}
+            onDeleteGymLogo={handleDeleteGymLogo}
             onCreatePlan={handleCreatePlan}
             onDeletePlan={handleDeletePlan}
-            onSaveClassTemplate={handleSaveClassTemplate}
-            onDeleteClassTemplate={handleDeleteClassTemplate}
           />
         ) : null}
 

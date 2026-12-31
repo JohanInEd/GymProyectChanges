@@ -16,8 +16,8 @@
     },
     {
       "name": "backend",
-      "runtimeExecutable": "dotnet",
-      "runtimeArgs": ["run", "--project", "backend/src/API/GymSaaS.Api.csproj", "--", "--urls", "http://localhost:5080"],
+      "runtimeExecutable": "powershell",
+      "runtimeArgs": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "scripts/dev-backend.ps1"],
       "port": 5080
     }
   ]

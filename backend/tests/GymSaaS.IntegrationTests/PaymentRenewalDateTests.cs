@@ -60,7 +60,94 @@ public sealed class PaymentRenewalDateTests
         Assert.Equal(endedOn.AddDays(PlanDays), await EndDateAsync(gym, memberId));
     }
 
-    private static DateOnly Today => DateOnly.FromDateTime(DateTime.UtcNow);
+    [Fact]
+    public async Task A_member_who_renews_before_expiring_gets_the_days_added_on()
+    {
+        using var gym = await _fixture.RegisterGymAsync("Fechas");
+        var endsOn = Today.AddDays(3);
+        var memberId = await ActiveMemberAsync(gym, endsOn);
+
+        // Paying a few days early is what every gym asks its members to do.
+        await RegisterPaymentAsync(gym, memberId, Today);
+
+        // The renewal used to be gated on the membership being expired or suspended, so an active
+        // one fell straight through it: the payment was recorded, the money counted, and the dates
+        // never moved. The member was charged for a month and turned away at the door three days
+        // later. The days must stack on the end date they already had.
+        Assert.Equal(endsOn.AddDays(PlanDays), await EndDateAsync(gym, memberId));
+    }
+
+    [Fact]
+    public async Task A_payment_on_the_last_day_of_the_membership_still_extends_it()
+    {
+        using var gym = await _fixture.RegisterGymAsync("Fechas");
+        var memberId = await ActiveMemberAsync(gym, endsOn: Today);
+
+        await RegisterPaymentAsync(gym, memberId, Today);
+
+        // The boundary the old comparison missed: it asked whether EndDate was strictly before
+        // today, so paying on the last valid day bought nothing at all.
+        Assert.Equal(Today.AddDays(PlanDays), await EndDateAsync(gym, memberId));
+    }
+
+    [Fact]
+    public async Task Renewing_early_never_pushes_the_start_date_into_the_future()
+    {
+        using var gym = await _fixture.RegisterGymAsync("Fechas");
+        var memberId = await ActiveMemberAsync(gym, endsOn: Today.AddDays(3));
+
+        await RegisterPaymentAsync(gym, memberId, Today);
+
+        // The obvious fix for the bug above — anchor both dates on the renewal — is wrong, and
+        // quietly worse than what it replaces. The anchor here is the old end date, three days out,
+        // and IsCurrentlyActive requires StartDate <= today: the member would pay to renew and be
+        // refused at the door for the three days they had already paid for. A period that is still
+        // running keeps its start; only a lapsed one opens a new one.
+        Assert.True(await DateAsync(gym, memberId, "startDate") <= Today);
+    }
+
+    [Fact]
+    public async Task Renewing_a_lapsed_membership_moves_the_start_date_but_not_the_join_date()
+    {
+        using var gym = await _fixture.RegisterGymAsync("Fechas");
+        var memberId = await ExpiredMemberAsync(gym, endedOn: Today.AddDays(-40));
+        var joinedBefore = await JoinedAtAsync(gym, memberId);
+
+        await RegisterPaymentAsync(gym, memberId, Today);
+
+        // A lapsed renewal opens a new period, so StartDate jumps to the payment day. The Analisis
+        // chart used to count "altas" by StartDate and so showed every returning member as a new one,
+        // in the month they came back instead of the month they joined. JoinedAt is what it counts by
+        // now, and it must not move.
+        Assert.Equal(Today, await DateAsync(gym, memberId, "startDate"));
+        Assert.Equal(joinedBefore, await JoinedAtAsync(gym, memberId));
+    }
+
+    private static DateOnly Today => GymDay.Today;
+
+    private static async Task<DateTimeOffset> JoinedAtAsync(GymSession gym, Guid memberId)
+    {
+        var members = await gym.GetAsync("/api/members");
+        var member = members.EnumerateArray().Single(item => item.GetGuid("memberId") == memberId);
+
+        return member.GetProperty("joinedAt").GetDateTimeOffset();
+    }
+
+    /// <summary>A member whose membership is still running and ends on the given day.</summary>
+    private static async Task<Guid> ActiveMemberAsync(GymSession gym, DateOnly endsOn)
+    {
+        await gym.CreatePlanAsync("Mensual", price: 80_000m, durationDays: PlanDays);
+        var memberId = await gym.CreateMemberAsync("Puntual Pagador", "Mensual", 80_000m);
+
+        await gym.PutAsync($"/api/members/{memberId}/membership", new
+        {
+            startDate = endsOn.AddDays(-PlanDays),
+            endDate = endsOn,
+            planName = "Mensual"
+        });
+
+        return memberId;
+    }
 
     /// <summary>A member whose membership ran out on the given day.</summary>
     private static async Task<Guid> ExpiredMemberAsync(GymSession gym, DateOnly endedOn)
@@ -87,13 +174,16 @@ public sealed class PaymentRenewalDateTests
             paidAt = paidOn
         });
 
-    private static async Task<DateOnly> EndDateAsync(GymSession gym, Guid memberId)
+    private static Task<DateOnly> EndDateAsync(GymSession gym, Guid memberId) =>
+        DateAsync(gym, memberId, "endDate");
+
+    private static async Task<DateOnly> DateAsync(GymSession gym, Guid memberId, string property)
     {
         var members = await gym.GetAsync("/api/members");
         var member = members.EnumerateArray().Single(item => item.GetGuid("memberId") == memberId);
 
         return DateOnly.ParseExact(
-            member.GetProperty("endDate").GetString()!,
+            member.GetProperty(property).GetString()!,
             "yyyy-MM-dd",
             CultureInfo.InvariantCulture);
     }

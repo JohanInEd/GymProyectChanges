@@ -18,6 +18,13 @@ function monthKey(value) {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
 }
 
+// Para instantes completos (joinedAt llega en UTC): el mes se toma en la hora local, como lo ve el
+// gimnasio. Con `monthKey` un alta del 31 a las 8 p. m. en Colombia caeria en el mes siguiente.
+function localMonthKey(value) {
+  const date = new Date(value);
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
+}
+
 function lastMonths(count) {
   const today = new Date();
   return Array.from({ length: count }, (_, index) => {
@@ -85,7 +92,14 @@ export default function AnalyticsDashboard({ members, financialSummary, attendan
     () =>
       months.map((month) => ({
         ...month,
-        joins: members.filter((member) => monthKey(member.startDate) === month.key).length,
+        // Altas por fecha de alta, no por startDate: renovar una mensualidad vencida mueve startDate
+        // al dia del pago, y cada regreso contaba como socio nuevo. startDate queda solo de respaldo
+        // para las cuentas demo, que no traen joinedAt.
+        joins: members.filter((member) =>
+          member.joinedAt
+            ? localMonthKey(member.joinedAt) === month.key
+            : Boolean(member.startDate) && monthKey(member.startDate) === month.key,
+        ).length,
         exits: members.filter(
           (member) => member.status === "Expired" && monthKey(member.endDate) === month.key,
         ).length,
@@ -157,7 +171,7 @@ export default function AnalyticsDashboard({ members, financialSummary, attendan
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h2 className="text-lg font-bold">Rendimiento del negocio</h2>
-          <p className="text-sm text-slate-500">Indicadores derivados de clientes, pagos y registros de acceso.</p>
+          <p className="text-sm text-slate-500">Indicadores derivados de miembros, pagos y registros de acceso.</p>
         </div>
         <select
           value={period}

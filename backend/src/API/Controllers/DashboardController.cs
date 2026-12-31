@@ -1,3 +1,4 @@
+using GymSaaS.Application.Abstractions;
 using GymSaaS.Application.DTOs.Dashboard;
 using GymSaaS.Application.Services;
 using GymSaaS.Domain.Enums;
@@ -10,18 +11,21 @@ namespace GymSaaS.API.Controllers;
 
 [ApiController]
 [Route("api/dashboard")]
-[Authorize(Policy = "TenantStaff")]
+[Authorize(Policy = "GymAdmin")]
 public sealed class DashboardController : ControllerBase
 {
     private readonly GymSaaSDbContext _dbContext;
     private readonly IMembershipStatusService _membershipStatusService;
+    private readonly IGymClock _gymClock;
 
     public DashboardController(
         GymSaaSDbContext dbContext,
-        IMembershipStatusService membershipStatusService)
+        IMembershipStatusService membershipStatusService,
+        IGymClock gymClock)
     {
         _dbContext = dbContext;
         _membershipStatusService = membershipStatusService;
+        _gymClock = gymClock;
     }
 
     [HttpGet("summary")]
@@ -29,17 +33,20 @@ public sealed class DashboardController : ControllerBase
         [FromQuery] MemberStatus? status,
         CancellationToken cancellationToken)
     {
-        var today = DateOnly.FromDateTime(DateTime.UtcNow);
-        var now = DateTimeOffset.UtcNow;
-        var currentMonthStart = new DateTimeOffset(now.Year, now.Month, 1, 0, 0, 0, TimeSpan.Zero);
-        var previousMonthStart = currentMonthStart.AddMonths(-1);
+        var today = _gymClock.Today;
+        // Meses del calendario del gimnasio, igual que en FinanceController.GetSummary: los dos paneles
+        // tienen que dar el mismo ingreso del mes.
+        var thisMonth = new DateOnly(today.Year, today.Month, 1);
+        var currentMonthStart = _gymClock.StartOf(thisMonth);
+        var nextMonthStart = _gymClock.StartOf(thisMonth.AddMonths(1));
+        var previousMonthStart = _gymClock.StartOf(thisMonth.AddMonths(-1));
 
         var currentMonthPaidPayments = _dbContext.Payments
             .AsNoTracking()
             .Where(payment =>
                 payment.Status == PaymentStatus.Paid &&
                 payment.PaidAt >= currentMonthStart &&
-                payment.PaidAt < currentMonthStart.AddMonths(1));
+                payment.PaidAt < nextMonthStart);
 
         var previousMonthPaidPayments = _dbContext.Payments
             .AsNoTracking()

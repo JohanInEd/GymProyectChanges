@@ -1,5 +1,6 @@
 using GymSaaS.Application.Abstractions;
 using GymSaaS.Application.DTOs.Operations;
+using GymSaaS.Domain.Common;
 using GymSaaS.Domain.Entities;
 using GymSaaS.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Authorization;
@@ -10,22 +11,24 @@ namespace GymSaaS.API.Controllers;
 
 [ApiController]
 [Route("api/operations")]
-[Authorize(Policy = "TenantStaff")]
+[Authorize(Policy = "GymAdmin")]
 public sealed class OperationsController : ControllerBase
 {
     private readonly GymSaaSDbContext _dbContext;
     private readonly ITenantProvider _tenantProvider;
+    private readonly IGymClock _gymClock;
 
-    public OperationsController(GymSaaSDbContext dbContext, ITenantProvider tenantProvider)
+    public OperationsController(GymSaaSDbContext dbContext, ITenantProvider tenantProvider, IGymClock gymClock)
     {
         _dbContext = dbContext;
         _tenantProvider = tenantProvider;
+        _gymClock = gymClock;
     }
 
     [HttpGet]
     public async Task<ActionResult<OperationsDataDto>> GetAll(CancellationToken cancellationToken)
     {
-        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var today = _gymClock.Today;
         var budgetEntities = await _dbContext.Budgets.AsNoTracking().OrderBy(b => b.Category).ToListAsync(cancellationToken);
 
         var monthExpensesByCategory = await _dbContext.Expenses
@@ -43,8 +46,12 @@ public sealed class OperationsController : ControllerBase
                 monthExpensesByCategory.FirstOrDefault(x => x.Category == b.Category)?.Spent ?? 0m))
             .ToList();
 
+        // Solo lo vigente. Las maquinas dadas de baja siguen en la tabla porque la baja es logica
+        // (los ejercicios de la biblioteca pueden apuntar a ellas), pero un inventario de
+        // mantenimiento que las siguiera listando pediria revisar equipos que ya no estan.
         var equipment = await _dbContext.Equipment
             .AsNoTracking()
+            .Where(e => e.IsActive)
             .OrderBy(e => e.Name)
             .Select(e => new EquipmentDto(e.Id, e.Name, e.Category, e.Status, e.NextMaintenance))
             .ToListAsync(cancellationToken);
@@ -113,7 +120,11 @@ public sealed class OperationsController : ControllerBase
 
         equipment.Name = name;
         equipment.Category = string.IsNullOrWhiteSpace(request.Category) ? null : request.Category.Trim();
-        equipment.Status = string.IsNullOrWhiteSpace(request.Status) ? "Operativo" : request.Status.Trim();
+        // Normalizado contra el vocabulario de tres estados en lugar de guardarse tal cual. Antes
+        // cualquier texto entraba en la columna, y ahora ese texto decide si el socio ve un ejercicio
+        // como disponible: un cuarto estado inventado se leeria como "no usable" sin que nadie lo
+        // hubiera pedido.
+        equipment.Status = MachineRules.NormalizeStatus(request.Status) ?? MachineRules.Available;
         equipment.NextMaintenance = request.NextMaintenance;
 
         await _dbContext.SaveChangesAsync(cancellationToken);
@@ -129,11 +140,19 @@ public sealed class OperationsController : ControllerBase
             return NotFound();
         }
 
-        equipment.Status = string.IsNullOrWhiteSpace(request.Status) ? equipment.Status : request.Status.Trim();
+        // Mismo motivo que en SaveEquipment. Se conserva el estado anterior en lugar de rechazar la
+        // peticion, que es lo que ya hacia cuando el campo llegaba vacio.
+        equipment.Status = MachineRules.NormalizeStatus(request.Status) ?? equipment.Status;
         await _dbContext.SaveChangesAsync(cancellationToken);
         return Ok(new EquipmentDto(equipment.Id, equipment.Name, equipment.Category, equipment.Status, equipment.NextMaintenance));
     }
 
+    /// <summary>
+    /// Baja logica desde julio 29 de 2026, cuando el equipo paso a ser tambien la maquina del
+    /// dominio de entrenamiento. Antes era un DELETE fisico; tenia que cambiar porque la FK de
+    /// ExerciseMachines es Restrict y borrar de verdad un equipo asociado a un ejercicio devolvia un
+    /// 500. La pantalla de Operaciones no nota la diferencia: la fila desaparece de su listado igual.
+    /// </summary>
     [HttpDelete("equipment/{id:guid}")]
     public async Task<IActionResult> DeleteEquipment(Guid id, CancellationToken cancellationToken)
     {
@@ -143,7 +162,8 @@ public sealed class OperationsController : ControllerBase
             return NotFound();
         }
 
-        _dbContext.Equipment.Remove(equipment);
+        equipment.IsActive = false;
+        equipment.Status = MachineRules.OutOfService;
         await _dbContext.SaveChangesAsync(cancellationToken);
         return NoContent();
     }

@@ -15,5 +15,9 @@ public sealed class Expense : ITenantScoped
     public string? Provider { get; set; }
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
 
+    // Igual que en Payment: anular saca el gasto de los totales sin perder la fila.
+    public DateTimeOffset? VoidedAt { get; set; }
+    public string? VoidedBy { get; set; }
+
     public Gym? Gym { get; set; }
 }

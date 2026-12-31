@@ -170,7 +170,7 @@ public sealed class MemberRegistrationPaymentTests
             Age = 30,
             PlanName = planName,
             SubscriptionValue = price,
-            StartDate = DateOnly.FromDateTime(DateTime.UtcNow),
+            StartDate = GymDay.Today,
             PaymentStatus = paymentStatus,
             PaymentAmount = price,
             PaymentMethod = "Efectivo"

@@ -8,6 +8,7 @@ export function toMember(dto) {
     email: dto.email || "",
     phone: dto.phone || "",
     gender: dto.gender || "",
+    birthDate: dto.birthDate || "",
     age: dto.age ?? null,
     planId: dto.planId ?? null,
     planName: dto.planName || "",
@@ -17,6 +18,12 @@ export function toMember(dto) {
     status: dto.status,
     visualColor: dto.visualColor,
     tailwindClass: dto.tailwindClass,
+    // El entrenador asignado. Con backend viene de la columna Members.TrainerId; en las cuentas demo
+    // se rellena en memoria (ver trainerAssignments en App.jsx).
+    trainerId: dto.trainerId ?? null,
+    trainerName: dto.trainerName || "",
+    // Fecha de alta en el gimnasio; no cambia al renovar, a diferencia de startDate.
+    joinedAt: dto.joinedAt || "",
     bodyMetrics: {
       heightCm: dto.bodyMetrics?.heightCm ?? null,
       weightKg: dto.bodyMetrics?.weightKg ?? null,
@@ -71,6 +78,7 @@ export function toReservations(classDtos) {
       id: reservation.id,
       classId: reservation.classId,
       memberId: reservation.memberId,
+      memberName: reservation.memberName,
       status: reservation.status,
       createdAt: reservation.createdAt,
     })),
@@ -189,6 +197,8 @@ export function toStaffUser(dto, gymId) {
   };
 }
 
+import { resolveApiUrl } from "./apiClient.js";
+
 export function toGymProfile(dto) {
   return {
     gymName: dto.gymName,
@@ -198,5 +208,6 @@ export function toGymProfile(dto) {
     adminEmail: dto.adminEmail,
     adminPhone: dto.phone || "",
     adminRole: "Propietario",
+    logoUrl: dto.logoUrl ? resolveApiUrl(dto.logoUrl) : "",
   };
 }

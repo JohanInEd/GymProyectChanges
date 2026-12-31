@@ -14,7 +14,7 @@ namespace GymSaaS.API.Controllers;
 /// </summary>
 [ApiController]
 [Route("api/billing")]
-[Authorize(Policy = "TenantStaff")]
+[Authorize(Policy = "GymAdmin")]
 public sealed class BillingController : ControllerBase
 {
     private readonly GymSaaSDbContext _dbContext;

@@ -36,6 +36,7 @@ public sealed class PlansController : ControllerBase
     }
 
     [HttpPost]
+    [Authorize(Policy = "GymAdmin")]
     public async Task<ActionResult<PlanDto>> Save(SavePlanRequest request, CancellationToken cancellationToken)
     {
         var name = (request.Name ?? string.Empty).Trim();
@@ -83,6 +84,7 @@ public sealed class PlansController : ControllerBase
     }
 
     [HttpDelete("{id:guid}")]
+    [Authorize(Policy = "GymAdmin")]
     public async Task<IActionResult> Delete(Guid id, CancellationToken cancellationToken)
     {
         var plan = await _dbContext.Plans.SingleOrDefaultAsync(p => p.Id == id, cancellationToken);

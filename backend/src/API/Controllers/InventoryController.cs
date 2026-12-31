@@ -10,7 +10,7 @@ namespace GymSaaS.API.Controllers;
 
 [ApiController]
 [Route("api/products")]
-[Authorize(Policy = "TenantStaff")]
+[Authorize(Policy = "FrontDesk")]
 public sealed class InventoryController : ControllerBase
 {
     private readonly GymSaaSDbContext _dbContext;
@@ -96,13 +96,37 @@ public sealed class InventoryController : ControllerBase
     [HttpPut("{id:guid}/stock")]
     public async Task<ActionResult<ProductDto>> UpdateStock(Guid id, UpdateStockRequest request, CancellationToken cancellationToken)
     {
+        if (request.Delta is int delta)
+        {
+            // Se aplica en la base de datos sobre el valor que haya en ese momento, no sobre el que vio
+            // la pantalla: dos ventas a la vez de un stock de 40 dejan 38, no 39.
+            var updated = await _dbContext.Products
+                .Where(p => p.Id == id)
+                .ExecuteUpdateAsync(
+                    setters => setters.SetProperty(p => p.Stock, p => p.Stock + delta < 0 ? 0 : p.Stock + delta),
+                    cancellationToken);
+
+            if (updated == 0)
+            {
+                return NotFound();
+            }
+
+            var current = await _dbContext.Products.AsNoTracking().SingleAsync(p => p.Id == id, cancellationToken);
+            return Ok(new ProductDto(current.Id, current.Sku, current.Name, current.Category, current.Price, current.Stock, current.MinimumStock));
+        }
+
+        if (request.Stock is not int stock)
+        {
+            return BadRequest("Indica la cantidad (stock) o la diferencia (delta).");
+        }
+
         var product = await _dbContext.Products.SingleOrDefaultAsync(p => p.Id == id, cancellationToken);
         if (product is null)
         {
             return NotFound();
         }
 
-        product.Stock = Math.Max(0, request.Stock);
+        product.Stock = Math.Max(0, stock);
         await _dbContext.SaveChangesAsync(cancellationToken);
 
         return Ok(new ProductDto(product.Id, product.Sku, product.Name, product.Category, product.Price, product.Stock, product.MinimumStock));

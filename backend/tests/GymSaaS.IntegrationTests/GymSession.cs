@@ -96,7 +96,7 @@ public sealed class GymSession : IDisposable
             age = 30,
             planName,
             subscriptionValue = price,
-            startDate = DateOnly.FromDateTime(DateTime.UtcNow)
+            startDate = GymDay.Today
         });
 
         return member.GetGuid("memberId");
@@ -138,11 +138,52 @@ public sealed class GymSession : IDisposable
             name,
             category = "Cardio",
             status = "Operativo",
-            nextMaintenance = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(30))
+            nextMaintenance = GymDay.Today.AddDays(30)
         });
 
         return equipment.GetGuid("id");
     }
+
+    /// <summary>Crea una maquina desde la pantalla de Maquinas y devuelve su id.</summary>
+    public async Task<Guid> CreateMachineAsync(
+        string name,
+        string? internalCode = null,
+        string? zone = "Piernas",
+        int units = 1)
+    {
+        var machine = await PostAsync("/api/machines", new
+        {
+            name,
+            internalCode,
+            category = "Fuerza",
+            zone,
+            units,
+            status = "Operativo"
+        });
+
+        return machine.GetGuid("id");
+    }
+
+    /// <summary>
+    /// Crea un ejercicio con una imagen minima valida y devuelve su id. Va por multipart porque la
+    /// imagen es obligatoria al crear.
+    /// </summary>
+    public async Task<Guid> CreateExerciseAsync(
+        string name,
+        string muscleGroup = "Pecho",
+        IEnumerable<Guid>? machineIds = null)
+    {
+        using var form = TrainingMedia.ExerciseForm(name, muscleGroup, machineIds: machineIds);
+        using var response = await Client.PostAsync("/api/exercises", form);
+        await response.ShouldBeSuccessAsync($"{Label} creating exercise '{name}'");
+        return (await response.ReadJsonAsync()).GetGuid("id");
+    }
+
+    public Task<HttpResponseMessage> TryPostFormAsync(string url, MultipartFormDataContent form) =>
+        Client.PostAsync(url, form);
+
+    public Task<HttpResponseMessage> TryPutFormAsync(string url, MultipartFormDataContent form) =>
+        Client.PutAsync(url, form);
 
     public async Task<Guid> CreateShiftAsync(string employee)
     {
@@ -150,7 +191,7 @@ public sealed class GymSession : IDisposable
         {
             employee,
             role = "Recepcion",
-            date = DateOnly.FromDateTime(DateTime.UtcNow),
+            date = GymDay.Today,
             startTime = "08:00",
             endTime = "16:00",
             commission = 25_000m
@@ -179,7 +220,7 @@ public sealed class GymSession : IDisposable
         {
             name,
             coach = "Entrenador",
-            date = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(1)),
+            date = GymDay.Today.AddDays(1),
             time = "18:00",
             duration = 60,
             capacity = 12,
@@ -209,7 +250,7 @@ public sealed class GymSession : IDisposable
             memberId,
             amount,
             paymentMethod = "Efectivo",
-            paidAt = DateOnly.FromDateTime(DateTime.UtcNow)
+            paidAt = GymDay.Today
         });
     }
 
@@ -220,7 +261,7 @@ public sealed class GymSession : IDisposable
             category,
             description = "Gasto de prueba",
             amount,
-            expenseDate = DateOnly.FromDateTime(DateTime.UtcNow),
+            expenseDate = GymDay.Today,
             paymentMethod = "Transferencia",
             provider = "Proveedor"
         });

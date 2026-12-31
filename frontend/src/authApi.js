@@ -15,8 +15,10 @@ function toMessageResult(result) {
   };
 }
 
-export async function login(email, password) {
-  const result = await api.post("/api/auth/login", { email, password });
+// gymCode solo lo manda el socio: el backend lo exige para las cuentas de rol "client" y lo ignora
+// para el personal, que sigue entrando solo con correo y contrasena.
+export async function login(email, password, gymCode = null) {
+  const result = await api.post("/api/auth/login", { email, password, gymCode });
   return toAuthResult(result, "Correo o contrasena incorrectos.");
 }
 

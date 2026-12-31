@@ -1,4 +1,49 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { addDaysIso, todayIso } from "../dates.js";
+
+/**
+ * El tope se guarda al salir del campo o con Enter. Antes cada tecla era un PUT seguido de releer todo
+ * Operaciones: escribir 1.500.000 eran siete escrituras, y la respuesta que llegara la ultima decidia.
+ */
+function BudgetLimitInput({ budget, onCommit }) {
+  const [draft, setDraft] = useState(String(budget.limit));
+  const [isEditing, setIsEditing] = useState(false);
+
+  useEffect(() => {
+    if (!isEditing) {
+      setDraft(String(budget.limit));
+    }
+  }, [budget.limit, isEditing]);
+
+  function commit() {
+    setIsEditing(false);
+    const next = Number(draft);
+    if (draft === "" || Number.isNaN(next) || next < 0 || next === budget.limit) {
+      setDraft(String(budget.limit));
+      return;
+    }
+
+    onCommit(budget.category, next);
+  }
+
+  return (
+    <input
+      type="number"
+      min="0"
+      value={draft}
+      onFocus={() => setIsEditing(true)}
+      onChange={(event) => setDraft(event.target.value)}
+      onBlur={commit}
+      onKeyDown={(event) => {
+        if (event.key === "Enter") {
+          event.preventDefault();
+          event.currentTarget.blur();
+        }
+      }}
+      className="mt-1 h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm dark:border-slate-700 dark:bg-slate-950"
+    />
+  );
+}
 
 const currency = new Intl.NumberFormat("es-CO", {
   style: "currency",
@@ -10,13 +55,13 @@ const initialEquipment = {
   name: "",
   category: "Cardio",
   status: "Operativo",
-  nextMaintenance: new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10),
+  nextMaintenance: addDaysIso(todayIso(), 30),
 };
 
 const initialShift = {
   employee: "",
   role: "Entrenador",
-  date: new Date(Date.now() + 86400000).toISOString().slice(0, 10),
+  date: addDaysIso(todayIso(), 1),
   start: "08:00",
   end: "16:00",
   commission: "0",
@@ -103,13 +148,7 @@ export default function OperationsDashboard({
                 </div>
                 <label className="mt-4 block">
                   <span className="text-xs font-semibold text-slate-500">Tope mensual</span>
-                  <input
-                    type="number"
-                    min="0"
-                    value={budget.limit}
-                    onChange={(event) => onUpdateBudget(budget.category, Number(event.target.value))}
-                    className="mt-1 h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm dark:border-slate-700 dark:bg-slate-950"
-                  />
+                  <BudgetLimitInput budget={budget} onCommit={onUpdateBudget} />
                 </label>
               </article>
             );
@@ -155,14 +194,20 @@ export default function OperationsDashboard({
             <button type="submit" className="mt-5 h-11 rounded-xl bg-emerald-500 px-5 text-sm font-bold text-white hover:bg-emerald-600">Agregar equipo</button>
           </form>
 
-          <div className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white dark:border-slate-800 dark:bg-slate-900">
-            <div className="border-b border-slate-200 px-5 py-4 dark:border-slate-800"><h2 className="font-bold">Inventario y mantenimiento</h2></div>
+          <div className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-lg shadow-emerald-500/10 dark:border-slate-800 dark:bg-slate-900 dark:shadow-emerald-900/30">
+            <div className="border-b border-l-4 border-slate-200 border-l-emerald-500 px-5 py-4 dark:border-slate-800 dark:border-l-emerald-400"><h2 className="font-bold">Inventario y mantenimiento</h2></div>
             <div className="divide-y divide-slate-100 dark:divide-slate-800">
               {equipment.map((item) => (
                 <div key={item.id} className="flex flex-col gap-3 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
                   <div>
                     <p className="font-semibold">{item.name}</p>
-                    <p className="text-xs text-slate-500">{item.category} · mantenimiento {item.nextMaintenance}</p>
+                    {/* Sin fecha no se escribe "mantenimiento" a secas: las maquinas registradas
+                        desde la pestana Maquinas pueden no tener una, y antes ese texto se quedaba
+                        colgando sin valor. */}
+                    <p className="text-xs text-slate-500">
+                      {item.category}
+                      {item.nextMaintenance ? ` · mantenimiento ${item.nextMaintenance}` : ""}
+                    </p>
                   </div>
                   <select value={item.status} onChange={(event) => onUpdateEquipmentStatus(item.id, event.target.value)} className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold dark:border-slate-700 dark:bg-slate-950">
                     <option>Operativo</option><option>Mantenimiento</option><option>Fuera de servicio</option>
@@ -200,12 +245,12 @@ export default function OperationsDashboard({
             <button type="submit" className="mt-5 h-11 rounded-xl bg-emerald-500 px-5 text-sm font-bold text-white hover:bg-emerald-600">Guardar turno</button>
           </form>
 
-          <div className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white dark:border-slate-800 dark:bg-slate-900">
-            <div className="border-b border-slate-200 px-5 py-4 dark:border-slate-800"><h2 className="font-bold">Turnos y comisiones</h2></div>
+          <div className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-lg shadow-emerald-500/10 dark:border-slate-800 dark:bg-slate-900 dark:shadow-emerald-900/30">
+            <div className="border-b border-l-4 border-slate-200 border-l-emerald-500 px-5 py-4 dark:border-slate-800 dark:border-l-emerald-400"><h2 className="font-bold">Turnos y comisiones</h2></div>
             <div className="overflow-x-auto">
               <table className="min-w-full text-sm">
-                <thead className="bg-slate-50 text-left text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:bg-slate-950/60">
-                  <tr><th className="px-5 py-3">Empleado</th><th className="px-5 py-3">Turno</th><th className="px-5 py-3">Comision</th></tr>
+                <thead className="bg-transparent text-left text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                  <tr><th className="border-l-4 border-l-emerald-500 px-5 py-3 dark:border-l-emerald-400">Empleado</th><th className="px-5 py-3">Turno</th><th className="px-5 py-3">Comision</th></tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                   {shifts.map((shift) => (

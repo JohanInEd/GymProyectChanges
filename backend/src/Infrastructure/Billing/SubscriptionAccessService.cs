@@ -17,11 +17,13 @@ public sealed class SubscriptionAccessService : ISubscriptionAccessService
 {
     private readonly GymSaaSDbContext _dbContext;
     private readonly BillingOptions _options;
+    private readonly IGymClock _gymClock;
 
-    public SubscriptionAccessService(GymSaaSDbContext dbContext, IOptions<BillingOptions> options)
+    public SubscriptionAccessService(GymSaaSDbContext dbContext, IOptions<BillingOptions> options, IGymClock gymClock)
     {
         _dbContext = dbContext;
         _options = options.Value;
+        _gymClock = gymClock;
     }
 
     public async Task<TenantAccess> GetAccessAsync(Guid tenantId, CancellationToken cancellationToken = default)
@@ -46,7 +48,7 @@ public sealed class SubscriptionAccessService : ISubscriptionAccessService
             return TenantAccess.Full();
         }
 
-        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var today = _gymClock.Today;
         var graceEndsAt = subscription.EndDate.AddDays(_options.GraceDays);
 
         if (subscription.Status == SaasSubscriptionStatus.Cancelled)

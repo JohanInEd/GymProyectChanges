@@ -19,6 +19,7 @@ public sealed class TenantFilterConfigurationTests
     private static readonly Dictionary<string, string> IntentionallyGlobal = new()
     {
         ["Gym"] = "the tenant itself; scoped by id in GymProfileController",
+        ["GymLogo"] = "1:1 with Gym; read anonymously by gym code before login and scoped by CurrentTenantId on writes in GymProfileController",
         ["User"] = "login must resolve the tenant from the email before any tenant context exists",
         ["InviteCode"] = "must be checkable before any gym exists",
         ["UserToken"] = "password-reset and verification links are resolved before login"
@@ -29,7 +30,14 @@ public sealed class TenantFilterConfigurationTests
     /// Deliberately empty: production code has no legitimate reason to bypass tenant isolation
     /// today. Adding an entry should mean the query was reviewed and scoped by tenant by hand.
     /// </summary>
-    private static readonly HashSet<string> KnownFilterBypasses = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly HashSet<string> KnownFilterBypasses = new(StringComparer.OrdinalIgnoreCase)
+    {
+        // ExerciseLibrarySeeder corre sin tenant en contexto -en el registro (todavia anonimo) y en el
+        // arranque (sin HttpContext)- donde evaluar el filtro por tenant lanzaria. Lee con
+        // IgnoreQueryFilters y acota por TenantId a mano en cada consulta, asi que nunca cruza
+        // gimnasios: solo siembra la biblioteca del gimnasio identificado por su id.
+        Path.Combine("Infrastructure", "Training", "ExerciseLibrarySeeder.cs"),
+    };
 
     private readonly ApiFixture _fixture;
 

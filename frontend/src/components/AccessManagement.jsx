@@ -1,5 +1,15 @@
 import { useState } from "react";
+import { PersonAvatar } from "./MemberAvatar.jsx";
 import { getRoleLabel, roleConfig } from "../auth.js";
+
+// Una cuenta de personal no tiene mensualidad, asi que su avatar no puede colorearse por estado de
+// membresia como el de un miembro. Lo que si tiene es el estado de la cuenta, que es la misma
+// distincion que ya hace la columna Estado: se reutilizan los dos tonos del mapa de mensualidad
+// (los de Activa y Suspendida) para que el conjunto se lea como una sola paleta.
+const staffAvatarTones = {
+  active: "bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300",
+  inactive: "bg-gray-200 text-gray-700 dark:bg-gray-800 dark:text-gray-300",
+};
 
 const initialForm = {
   name: "",
@@ -90,16 +100,16 @@ export default function AccessManagement({ users, currentUser, onCreateUser, onT
           </button>
         </form>
 
-        <div className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white dark:border-slate-800 dark:bg-slate-900">
-          <div className="border-b border-slate-200 px-5 py-4 dark:border-slate-800">
+        <div className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-lg shadow-emerald-500/10 dark:border-slate-800 dark:bg-slate-900 dark:shadow-emerald-900/30">
+          <div className="border-b border-l-4 border-slate-200 border-l-emerald-500 px-5 py-4 dark:border-slate-800 dark:border-l-emerald-400">
             <h2 className="text-lg font-bold">Usuarios y permisos</h2>
             <p className="text-sm text-slate-500 dark:text-slate-400">Los cambios de estado se aplican al siguiente inicio de sesion.</p>
           </div>
           <div className="overflow-x-auto">
             <table className="min-w-full text-sm">
-              <thead className="bg-slate-50 text-left text-[11px] font-bold uppercase tracking-[0.12em] text-slate-500 dark:bg-slate-950/60">
+              <thead className="bg-transparent text-left text-[11px] font-bold uppercase tracking-[0.12em] text-slate-500">
                 <tr>
-                  <th className="px-5 py-3">Usuario</th>
+                  <th className="border-l-4 border-l-emerald-500 px-5 py-3 dark:border-l-emerald-400">Usuario</th>
                   <th className="px-5 py-3">Rol</th>
                   <th className="px-5 py-3">Permisos</th>
                   <th className="px-5 py-3">Estado</th>
@@ -110,8 +120,16 @@ export default function AccessManagement({ users, currentUser, onCreateUser, onT
                 {users.map((user) => (
                   <tr key={user.id}>
                     <td className="px-5 py-4">
-                      <p className="font-semibold">{user.name}</p>
-                      <p className="text-xs text-slate-500">{user.email}</p>
+                      <div className="flex items-center gap-3">
+                        <PersonAvatar
+                          name={user.name}
+                          toneClass={user.active ? staffAvatarTones.active : staffAvatarTones.inactive}
+                        />
+                        <div className="min-w-0">
+                          <p className="font-semibold">{user.name}</p>
+                          <p className="text-xs text-slate-500">{user.email}</p>
+                        </div>
+                      </div>
                     </td>
                     <td className="px-5 py-4">
                       <span className="rounded-full bg-emerald-100 px-2.5 py-1 text-xs font-semibold text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300">
